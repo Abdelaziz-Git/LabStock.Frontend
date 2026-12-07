@@ -1,0 +1,232 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { ApiError, changePassword, login, logout, passwordValid, session } from './api'
+import Laboratory from './Laboratory'
+import Users from './Users'
+import Warehouses from './Warehouses'
+
+type User = Awaited<ReturnType<typeof session>>
+type Page = 'organisation' | 'password' | 'laboratory' | 'users' | 'warehouses'
+
+function message(error: unknown): string {
+  if (!(error instanceof ApiError)) return 'Une erreur inattendue est survenue. Réessayez.'
+  if (error.code === 'api_configuration') return 'La configuration de l’adresse API est invalide : indiquez une origine HTTPS sans chemin ni identifiants.'
+  if (error.status === 0) return 'Impossible de joindre le serveur. Vérifiez la connexion, HTTPS et la configuration CORS.'
+  if (error.code === 'password_change_required') return 'Le renouvellement est refusé : reconnectez-vous pour changer votre mot de passe.'
+  if (error.code === 'coordination_unavailable') return 'Le renouvellement sécurisé entre onglets est indisponible. Reconnectez-vous.'
+  if (error.code === 'invalid_current_password') return 'Le mot de passe actuel est incorrect.'
+  if (error.code === 'invalid_new_password') return 'Le nouveau mot de passe ne respecte pas la politique du serveur.'
+  if (error.status === 401) return 'Session absente, expirée ou révoquée. Reconnectez-vous.'
+  if (error.status === 403) return 'Accès refusé par le serveur.'
+  if (error.status === 409) return 'Le compte a changé pendant la demande. Reconnectez-vous avant de réessayer.'
+  if (error.status === 429) return 'Trop de demandes. Patientez avant de réessayer.'
+  return `La demande a été refusée ou le serveur est indisponible (${error.status}).`
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [page, setPage] = useState<Page>('organisation')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const channel = useRef<BroadcastChannel | null>(null)
+  const generation = useRef(0)
+  const busyRef = useRef(false)
+  const pendingVerification = useRef(false)
+  const manualReconnect = useRef(false)
+
+  const announce = () => channel.current?.postMessage('session-changed')
+  const verify = useCallback(async (allowRefresh: boolean, initial = false) => {
+    const requestId = ++generation.current
+    try {
+      const currentUser = await session(allowRefresh)
+      if (requestId !== generation.current) return
+      setUser(currentUser)
+      setError('')
+    } catch (e) {
+      if (requestId !== generation.current) return
+      setUser(null)
+      if (e instanceof ApiError && e.status === 401 && initial && e.code !== 'coordination_unavailable') {
+        setNotice('Aucune session active. Si votre session a expiré ou a été révoquée, reconnectez-vous.')
+      } else setError(message(e))
+    } finally {
+      if (requestId === generation.current) setLoading(false)
+    }
+  }, [])
+
+  const profileAuthFailure = useCallback(async (failure: ApiError, allowRefresh = true): Promise<User | null> => {
+    const requestId = ++generation.current
+    try {
+      const currentUser = await session(failure.status === 401 && allowRefresh)
+      if (requestId !== generation.current) return null
+      setUser(currentUser)
+      if ((page === 'users' && failure.status === 403) || (page === 'warehouses' && failure.status === 403 && currentUser.role !== 'Admin')) {
+        setPage('organisation')
+        setError(failure.code === 'account_changed' ? 'Le compte ou le rôle a changé : la modification n’a pas été envoyée.' : 'Accès refusé : vos droits ont changé ou le serveur refuse cette opération.')
+      } else if (failure.code === 'account_changed') setError('Le compte ou le rôle a changé : la modification n’a pas été envoyée.')
+      return currentUser
+    } catch (e) {
+      if (requestId === generation.current) { setUser(null); setError(message(e)) }
+      return null
+    }
+  }, [page])
+
+  useEffect(() => {
+    let active = true
+    queueMicrotask(() => { if (active) void verify(true, true) })
+    const revision = generation
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      if (manualReconnect.current) return
+      if (busyRef.current) pendingVerification.current = true
+      else void verify(true)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    let bc: BroadcastChannel | null = null
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel('labstock-session')
+      channel.current = bc
+      bc.onmessage = (event: MessageEvent<unknown>) => {
+        if (event.data !== 'session-changed' || manualReconnect.current) return
+        if (busyRef.current) pendingVerification.current = true
+        else void verify(false)
+      }
+    }
+    return () => {
+      active = false
+      document.removeEventListener('visibilitychange', onVisibility)
+      bc?.close()
+      channel.current = null
+      revision.current++
+    }
+  }, [verify])
+
+  const begin = () => { generation.current++; busyRef.current = true; setBusy(true); setError(''); setNotice('') }
+  const finish = () => {
+    busyRef.current = false
+    setBusy(false)
+    if (pendingVerification.current) {
+      pendingVerification.current = false
+      void verify(false)
+    }
+  }
+  const setProfileBusy = (value: boolean) => {
+    if (value) { generation.current++; busyRef.current = true; setBusy(true) }
+    else finish()
+  }
+  const selfDeactivated = () => {
+    generation.current++
+    pendingVerification.current = false
+    manualReconnect.current = true
+    setUser(null); setPage('organisation')
+    setError('Votre compte a été désactivé et votre session révoquée. Contactez un administrateur.')
+    announce()
+  }
+  const selfDeactivationUncertain = () => {
+    generation.current++
+    pendingVerification.current = false
+    manualReconnect.current = true
+    setUser(null); setPage('organisation')
+    setError('Résultat de désactivation inconnu : le compte peut être désactivé et la session peut rester active. Vérifiez auprès d’un administrateur avant de vous reconnecter.')
+    announce()
+  }
+  const onLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.length > 255 || !password.trim()) { setError('Renseignez une adresse e-mail valide et votre mot de passe.'); return }
+    begin()
+    try {
+      const loggedIn = await login(email, password)
+      manualReconnect.current = false
+      setUser(loggedIn)
+      setPassword('')
+      setPage('organisation')
+    } catch (e) {
+      setPassword('')
+      setError(e instanceof ApiError && e.status === 401
+        ? 'Connexion refusée. Vérifiez vos identifiants ; le compte peut être temporairement verrouillé.'
+        : e instanceof ApiError && e.status === 0 && e.code !== 'api_configuration'
+          ? 'Résultat de connexion inconnu. Vérifiez la connexion au serveur avant de réessayer.'
+        : message(e))
+    } finally { announce(); finish() }
+  }
+
+  const onLogout = async () => {
+    begin()
+    try {
+      const response = await logout()
+      if (await response.json() !== true) throw new ApiError(500)
+      setUser(null)
+      setCurrent(''); setNext(''); setConfirmation('')
+      setNotice('Vous êtes déconnecté.')
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setUser(null)
+        setCurrent(''); setNext(''); setConfirmation('')
+      } else if (e instanceof ApiError && e.status === 403) {
+        await verify(false)
+      }
+      setError(`Déconnexion non confirmée : ${message(e)} La session serveur peut rester active. Réessayez ou contactez un administrateur pour la révoquer.`)
+    } finally { announce(); finish() }
+  }
+
+  const onChange = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!current) { setError('Renseignez le mot de passe actuel.'); return }
+    if (!passwordValid(next)) { setError('Le nouveau mot de passe doit contenir au moins 8 caractères, ne pas être uniquement composé d’espaces et ne pas dépasser 72 octets UTF-8.'); return }
+    if (next !== confirmation) { setError('La confirmation ne correspond pas au nouveau mot de passe.'); return }
+    begin()
+    try {
+      await changePassword(current, next)
+      setUser(null); setCurrent(''); setNext(''); setConfirmation('')
+      setNotice('Mot de passe modifié. Toutes les sessions ont été fermées ; reconnectez-vous.')
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 409)) {
+        setUser(null); setCurrent(''); setNext(''); setConfirmation('')
+      } else if (e instanceof ApiError && e.status === 403) {
+        await verify(false)
+      }
+      setError(e instanceof ApiError && e.status === 0 && e.code !== 'api_configuration'
+        ? 'Résultat inconnu : le serveur a peut-être modifié le mot de passe. Ne répétez pas la demande automatiquement ; vérifiez en vous reconnectant.'
+        : message(e))
+    } finally { announce(); finish() }
+  }
+
+  const mandatory = user?.password_change_required === true
+  return (
+    <div className="app">
+      <header className="topbar"><div className="brand"><span className="brand-mark" aria-hidden="true">L</span><span>LabStock<small>Gestion de laboratoire</small></span></div>{user && <div className="account"><span>{user.name} <small>{user.role === 'Admin' ? 'Administrateur' : 'Utilisateur'}</small></span><button className="quiet" onClick={onLogout} disabled={busy}>Déconnexion</button></div>}</header>
+      {loading ? <main className="center"><p role="status">Vérification de la session…</p></main> : !user ? (
+        <main className="center"><section className="card login"><span className="eyebrow">ESPACE SÉCURISÉ</span><h1>Connexion</h1><p>Accédez à votre espace de laboratoire.</p>
+          {notice && <p className="notice" role="status">{notice}</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+          <form onSubmit={onLogin} noValidate>
+            <label htmlFor="email">Adresse e-mail</label><input id="email" type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required />
+            <label htmlFor="password">Mot de passe</label><input id="password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required />
+            <button type="submit" disabled={busy}>{busy ? 'Connexion en cours…' : 'Se connecter'}</button>
+          </form><p className="help">Votre compte est créé par un administrateur. Contactez-le si vous ne pouvez pas accéder à votre compte.</p>
+        </section></main>
+      ) : (
+        <div className="layout">
+          {!mandatory && <nav className="sidebar" aria-label="Navigation principale"><div className="nav-heading">ESPACE DE TRAVAIL</div><button disabled={busy} className={page === 'organisation' ? 'active' : ''} onClick={() => setPage('organisation')}>Organisation</button><button disabled={busy} className={page === 'password' ? 'active' : ''} onClick={() => setPage('password')}>Mot de passe</button></nav>}
+          <main className="content">
+            {error && <p className="error" role="alert">{error}</p>}
+            {notice && <p className="notice" role="status">{notice}</p>}
+            {mandatory || page === 'password' ? <section className="panel"><span className="eyebrow">SÉCURITÉ DU COMPTE</span><h1>{mandatory ? 'Changement de mot de passe obligatoire' : 'Changer mon mot de passe'}</h1><p>{mandatory ? 'Avant de continuer, choisissez un nouveau mot de passe. Une nouvelle connexion sera nécessaire.' : 'Après modification, toutes vos sessions seront fermées et vous devrez vous reconnecter.'}</p>
+              <form onSubmit={onChange} noValidate>
+                <label htmlFor="current">Mot de passe actuel</label><input id="current" type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} required />
+                <label htmlFor="new-password">Nouveau mot de passe</label><input id="new-password" type="password" autoComplete="new-password" aria-describedby="password-help" value={next} onChange={e => setNext(e.target.value)} required /><p id="password-help" className="field-help">Au moins 8 caractères, pas uniquement des espaces, et au plus 72 octets UTF-8.</p>
+                <label htmlFor="confirmation">Confirmer le nouveau mot de passe</label><input id="confirmation" type="password" autoComplete="new-password" value={confirmation} onChange={e => setConfirmation(e.target.value)} required />
+                <button disabled={busy}>{busy ? 'Modification en cours…' : 'Modifier mon mot de passe'}</button>
+              </form></section> : page === 'laboratory' ? <Laboratory key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} /> : page === 'users' && user.role === 'Admin' ? <Users key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onSelfDeactivated={selfDeactivated} onSelfDeactivationUncertain={selfDeactivationUncertain} /> : page === 'warehouses' ? <Warehouses key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} /> : <section><span className="eyebrow">ESPACE DE TRAVAIL</span><h1>Organisation</h1><p>Gérez les informations de votre laboratoire.</p><div className="tiles"><article><h2>Profil du laboratoire</h2><p>Informations du laboratoire.</p><button onClick={() => setPage('laboratory')}>Consulter le profil</button></article>{user.role === 'Admin' && <article><h2>Utilisateurs</h2><p>Gestion des comptes et des accès.</p><button onClick={() => setPage('users')}>Gérer les utilisateurs</button></article>}<article><h2>Entrepôts</h2><p>Consultation pour Admin et Utilisateur ; création et modification réservées à Admin.</p><button onClick={() => setPage('warehouses')}>Consulter les entrepôts</button></article><article><h2>Emplacements</h2><p>La gestion des emplacements n’est pas encore disponible.</p><span>À venir</span></article></div></section>}
+          </main>
+        </div>
+      )}
+    </div>
+  )
+}
