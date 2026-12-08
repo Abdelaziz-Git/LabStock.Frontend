@@ -1,0 +1,57 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import Sidebar from './Sidebar'
+
+it('garde Catalogue distinct, sélectionnable au clavier et disponible dans les modes réduit et mobile', () => {
+  const onNavigate = vi.fn()
+  render(<Sidebar role="User" page="products" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  const catalogue = screen.getByRole('button', { name: 'Catalogue' })
+  expect(catalogue).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('button', { name: 'Organisation' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Produits' })).toHaveAttribute('aria-current', 'page')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Réduire la barre latérale' }))
+  expect(screen.getByRole('button', { name: 'Catalogue' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Produits' }))
+  expect(onNavigate).toHaveBeenCalledWith('products')
+
+  const mobileToggle = screen.getByRole('button', { name: 'Ouvrir le menu de navigation' })
+  mobileToggle.focus()
+  fireEvent.click(mobileToggle)
+  expect(mobileToggle).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(mobileToggle).toHaveFocus()
+})
+
+it('propose Entrepôts et Emplacements comme deux pages indépendantes', () => {
+  const onNavigate = vi.fn()
+  render(<Sidebar role="User" page="storage-locations" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Entrepôts' })).not.toHaveAttribute('aria-current')
+  expect(screen.getByRole('button', { name: 'Emplacements' })).toHaveAttribute('aria-current', 'page')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Entrepôts' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Emplacements' }))
+  expect(onNavigate).toHaveBeenNthCalledWith(1, 'warehouses')
+  expect(onNavigate).toHaveBeenNthCalledWith(2, 'storage-locations')
+})
+
+it('place Fabricants dans Catalogue et le garde actif en mode réduit, clavier et mobile', async () => {
+  const onNavigate = vi.fn()
+  const keyboard = userEvent.setup()
+  render(<Sidebar role="User" page="manufacturers" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Fabricants' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('button', { name: 'Produits' })).not.toHaveAttribute('aria-current')
+  expect(screen.getByRole('button', { name: 'Catalogue' })).toHaveAttribute('aria-current', 'location')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Réduire la barre latérale' }))
+  expect(screen.getByRole('button', { name: 'Fabricants' })).toBeInTheDocument()
+  screen.getByRole('button', { name: 'Fabricants' }).focus()
+  await keyboard.keyboard('{Enter}')
+  expect(onNavigate).toHaveBeenCalledWith('manufacturers')
+
+  const mobileToggle = screen.getByRole('button', { name: 'Ouvrir le menu de navigation' })
+  fireEvent.click(mobileToggle)
+  expect(screen.getByRole('button', { name: 'Fabricants' })).toBeInTheDocument()
+})

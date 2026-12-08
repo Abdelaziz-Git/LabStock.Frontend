@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import App from './App'
 
@@ -22,8 +22,8 @@ it('valide les champs de connexion et affiche un refus sans divulguer le détail
   await screen.findByRole('heading', { name: 'Connexion' })
   fireEvent.click(screen.getByRole('button', { name: 'Se connecter' }))
   expect(screen.getByRole('alert')).toHaveTextContent('adresse e-mail valide')
-  fireEvent.change(screen.getByLabelText('Adresse e-mail'), { target: { value: 'test@example.test' } })
-  fireEvent.change(screen.getByLabelText('Mot de passe'), { target: { value: 'test' } })
+  fireEvent.change(screen.getByLabelText('Adresse e-mail (obligatoire)'), { target: { value: 'test@example.test' } })
+  fireEvent.change(screen.getByLabelText('Mot de passe (obligatoire)'), { target: { value: 'test' } })
   fireEvent.click(screen.getByRole('button', { name: 'Se connecter' }))
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Connexion refusée'))
   expect(screen.queryByText('secret interne')).not.toBeInTheDocument()
@@ -37,10 +37,10 @@ it('restaure la session et affiche l’erreur si la déconnexion échoue', async
     return empty(500)
   }))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   fireEvent.click(screen.getByRole('button', { name: 'Déconnexion' }))
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('session serveur peut rester active'))
-  expect(screen.getByRole('heading', { name: 'Organisation' })).toBeInTheDocument()
+  await waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('session serveur peut rester active'))).toBe(true))
+  expect(screen.getByRole('heading', { name: 'Profil du laboratoire' })).toBeInTheDocument()
 })
 
 it('impose le changement, valide le formulaire et demande une reconnexion après succès', async () => {
@@ -56,11 +56,13 @@ it('impose le changement, valide le formulaire et demande une reconnexion après
   }))
   render(<App />)
   await screen.findByRole('heading', { name: 'Connexion' })
-  fireEvent.change(screen.getByLabelText('Adresse e-mail'), { target: { value: 'test@example.test' } })
-  fireEvent.change(screen.getByLabelText('Mot de passe'), { target: { value: 'temporaire' } })
+  fireEvent.change(screen.getByLabelText('Adresse e-mail (obligatoire)'), { target: { value: 'test@example.test' } })
+  fireEvent.change(screen.getByLabelText('Mot de passe (obligatoire)'), { target: { value: 'temporaire' } })
   fireEvent.click(screen.getByRole('button', { name: 'Se connecter' }))
   await screen.findByRole('heading', { name: 'Changement de mot de passe obligatoire' })
-  expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Mot de passe' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Organisation' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Déconnexion' })).toBeEnabled()
   fireEvent.change(screen.getByLabelText('Mot de passe actuel'), { target: { value: 'temporaire' } })
   fireEvent.change(screen.getByLabelText('Nouveau mot de passe'), { target: { value: 'court' } })
   fireEvent.click(screen.getByRole('button', { name: 'Modifier mon mot de passe' }))
@@ -74,6 +76,36 @@ it('impose le changement, valide le formulaire et demande une reconnexion après
   expect(log).not.toHaveBeenCalled()
 })
 
+it('ouvre le profil par défaut, expose le groupe Organisation et garde un fil d’Ariane non cliquable', async () => {
+  const confirm = vi.spyOn(window, 'confirm')
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/me')) return json(user)
+    if (url.endsWith('/laboratory')) return empty(404)
+    if (url.includes('/api/warehouses?')) return json({ items: [], page: 1, page_size: 10, total_count: 0 })
+    return empty(500)
+  }))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Profil non initialisé')
+  expect(screen.queryByRole('heading', { name: 'Organisation' })).not.toBeInTheDocument()
+  const organization = screen.getByRole('button', { name: 'Organisation' })
+  expect(organization).toHaveAttribute('aria-expanded', 'true')
+  expect(organization).toHaveAttribute('aria-current', 'location')
+  expect(screen.getByRole('button', { name: 'Profil du laboratoire' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('heading', { name: 'Profil du laboratoire' })).toHaveFocus()
+  fireEvent.click(organization)
+  expect(organization).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(organization)
+  expect(organization).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'Entrepôts' }))
+  await screen.findByRole('heading', { name: 'Entrepôts' })
+  const breadcrumb = screen.getByRole('navigation', { name: 'Fil d’Ariane' })
+  expect(breadcrumb).toHaveTextContent('Organisation')
+  expect(within(breadcrumb).queryByRole('button', { name: 'Organisation' })).not.toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Entrepôts' })).toHaveFocus()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
 it('confirme la déconnexion uniquement après succès', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.endsWith('/me')) return json(user)
@@ -82,10 +114,39 @@ it('confirme la déconnexion uniquement après succès', async () => {
     return empty(500)
   }))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   fireEvent.click(screen.getByRole('button', { name: 'Déconnexion' }))
   await screen.findByRole('heading', { name: 'Connexion' })
   expect(screen.getByRole('status')).toHaveTextContent('déconnecté')
+})
+
+it('avertit avant une navigation native pendant une mutation et retire l’avertissement après sa réponse', async () => {
+  let resolveChange!: (response: Response) => void
+  const pendingChange = new Promise<Response>(resolve => { resolveChange = resolve })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/me')) return json(user)
+    if (url.endsWith('/csrf')) return json({ token: 'csrf' })
+    if (url.endsWith('/change-password')) return pendingChange
+    return empty(500)
+  }))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Mot de passe' }))
+  fireEvent.change(screen.getByLabelText('Mot de passe actuel'), { target: { value: 'ancien-test' } })
+  fireEvent.change(screen.getByLabelText('Nouveau mot de passe'), { target: { value: 'nouveau-test' } })
+  fireEvent.change(screen.getByLabelText('Confirmer le nouveau mot de passe'), { target: { value: 'nouveau-test' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Modifier mon mot de passe' }))
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/change-password'), expect.anything()))
+
+  const navigating = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(navigating)
+  expect(navigating.defaultPrevented).toBe(true)
+
+  resolveChange(empty())
+  await screen.findByRole('heading', { name: 'Connexion' })
+  const completed = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(completed)
+  expect(completed.defaultPrevented).toBe(false)
 })
 
 it('permet le changement normal et affiche le refus du mot de passe actuel', async () => {
@@ -100,7 +161,7 @@ it('permet le changement normal et affiche le refus du mot de passe actuel', asy
     return empty(500)
   }))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   fireEvent.click(screen.getByRole('button', { name: 'Mot de passe' }))
   fireEvent.change(screen.getByLabelText('Mot de passe actuel'), { target: { value: 'ancien-test' } })
   fireEvent.change(screen.getByLabelText('Nouveau mot de passe'), { target: { value: 'nouveau-test' } })
@@ -116,10 +177,66 @@ it('met à jour le rôle et masque la navigation administrateur au retour au pre
   let role = 'Admin'
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/me') ? json({ ...user, role }) : empty(500)))
   render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Utilisateurs' }))
   await screen.findByRole('heading', { name: 'Utilisateurs' })
+  expect(screen.getByRole('button', { name: 'Utilisateurs' })).toBeInTheDocument()
   role = 'User'
   fireEvent(document, new Event('visibilitychange'))
   await waitFor(() => expect(screen.queryByRole('heading', { name: 'Utilisateurs' })).not.toBeInTheDocument())
+  expect(screen.getByRole('heading', { name: 'Profil du laboratoire' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Utilisateurs' })).not.toBeInTheDocument()
+})
+
+it('réduit la sidebar sans perdre les noms accessibles ni l’état actif', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/me') ? json(user) : empty(500)))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Réduire la barre latérale' }))
+  expect(screen.getByRole('button', { name: 'Agrandir la barre latérale' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Organisation' })).toHaveAttribute('aria-current', 'location')
+  expect(screen.getByRole('button', { name: 'Profil du laboratoire' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('button', { name: 'Déconnexion' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Entrepôts' }))
+  await screen.findByRole('heading', { name: 'Entrepôts' })
+  expect(screen.getByRole('button', { name: 'Entrepôts' })).toHaveAttribute('aria-current', 'page')
+})
+
+it('ferme le menu mobile avec Échap et rend le focus à son bouton', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/me') ? json(user) : empty(500)))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  const toggle = screen.getByRole('button', { name: 'Ouvrir le menu de navigation' })
+  fireEvent.click(toggle)
+  expect(screen.getByRole('button', { name: 'Fermer le menu de navigation' })).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(toggle).toHaveFocus()
+})
+
+it('garde le brouillon si la navigation est annulée et confirme sa perte avant de quitter', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/me')) return json(user)
+    if (url.includes('/api/warehouses?')) return json({ items: [], page: 1, page_size: 10, total_count: 0 })
+    return empty(500)
+  }))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Entrepôts' }))
+  await screen.findByRole('heading', { name: 'Entrepôts' })
+  fireEvent.click(screen.getByRole('button', { name: 'Créer un entrepôt' }))
+  fireEvent.change(screen.getByLabelText('Code (obligatoire)'), { target: { value: 'WH-DRAFT' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Profil du laboratoire' }))
+  expect(window.confirm).toHaveBeenCalledOnce()
+  expect(confirm.mock.calls[0][0]).toContain('non enregistré')
+  expect(screen.getByRole('heading', { name: 'Entrepôts' })).toBeInTheDocument()
+  expect(screen.getByLabelText('Code (obligatoire)')).toHaveValue('WH-DRAFT')
+  confirm.mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Profil du laboratoire' }))
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(screen.queryByLabelText('Code (obligatoire)')).not.toBeInTheDocument()
 })
 
 it('affiche explicitement le refus de refresh obligatoire', async () => {
@@ -143,7 +260,7 @@ it('relit les droits après un 403 sans rejouer la modification', async () => {
     return empty(500)
   }))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   fireEvent.click(screen.getByRole('button', { name: 'Mot de passe' }))
   fireEvent.change(screen.getByLabelText('Mot de passe actuel'), { target: { value: 'ancien-test' } })
   fireEvent.change(screen.getByLabelText('Nouveau mot de passe'), { target: { value: 'nouveau-test' } })

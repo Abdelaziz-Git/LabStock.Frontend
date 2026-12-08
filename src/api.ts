@@ -1,3 +1,5 @@
+import { isLosslessNumber, LosslessNumber, parse, stringify } from 'lossless-json'
+
 export type User = {
   id: string
   email: string
@@ -304,6 +306,830 @@ export async function updateWarehouse(warehouseId: number, fields: WarehouseFiel
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
       body: JSON.stringify(fields),
     }, 'warehouses'))
+  })
+}
+
+export type StorageType = {
+  storage_type_code: string
+  name: string
+  description: string | null
+  requires_temperature_monitoring: boolean
+  is_active: boolean
+}
+
+export type StorageTypesPage = {
+  items: StorageType[]
+  page: number
+  page_size: number
+  total_count: number
+}
+
+export type StorageLocationFields = {
+  storage_type_code: string
+  code: string
+  name: string
+  zone: string | null
+  temperature_minimum_c: number | null
+  temperature_maximum_c: number | null
+}
+
+export type StorageLocation = StorageLocationFields & {
+  storage_location_id: number
+  warehouse_id: number
+  is_active: boolean
+  created_at_utc: string
+  created_by_user_id: string | null
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+}
+
+export type StorageLocationVersion = { location: StorageLocation; etag: string | null }
+
+export type StorageLocationsPage = {
+  items: StorageLocation[]
+  page: number
+  page_size: number
+  total_count: number
+}
+
+function parsePage<T>(data: unknown, parseItem: (item: unknown) => T, code: string): {
+  items: T[]; page: number; page_size: number; total_count: number
+} {
+  if (typeof data !== 'object' || data === null) throw new ApiError(500, code)
+  const pageData = data as Record<string, unknown>
+  if (!Array.isArray(pageData.items) ||
+      typeof pageData.page !== 'number' || !Number.isInteger(pageData.page) ||
+      typeof pageData.page_size !== 'number' || !Number.isInteger(pageData.page_size) ||
+      typeof pageData.total_count !== 'number' || !Number.isInteger(pageData.total_count)) {
+    throw new ApiError(500, code)
+  }
+  return {
+    items: pageData.items.map(parseItem),
+    page: pageData.page,
+    page_size: pageData.page_size,
+    total_count: pageData.total_count,
+  }
+}
+
+function parseStorageType(data: unknown): StorageType {
+  if (typeof data !== 'object' || data === null) throw new ApiError(500, 'invalid_storage_type')
+  const item = data as Record<string, unknown>
+  if (typeof item.storage_type_code !== 'string' || typeof item.name !== 'string' ||
+      (item.description !== null && typeof item.description !== 'string') ||
+      typeof item.requires_temperature_monitoring !== 'boolean' || typeof item.is_active !== 'boolean') {
+    throw new ApiError(500, 'invalid_storage_type')
+  }
+  return {
+    storage_type_code: item.storage_type_code,
+    name: item.name,
+    description: item.description,
+    requires_temperature_monitoring: item.requires_temperature_monitoring,
+    is_active: item.is_active,
+  }
+}
+
+function parseStorageLocation(data: unknown): StorageLocation {
+  if (typeof data !== 'object' || data === null) throw new ApiError(500, 'invalid_storage_location')
+  const item = data as Record<string, unknown>
+  if (typeof item.storage_location_id !== 'number' || !Number.isSafeInteger(item.storage_location_id) ||
+      typeof item.warehouse_id !== 'number' || !Number.isSafeInteger(item.warehouse_id) ||
+      typeof item.storage_type_code !== 'string' || typeof item.code !== 'string' || typeof item.name !== 'string' ||
+      (item.zone !== null && typeof item.zone !== 'string') ||
+      (item.temperature_minimum_c !== null && typeof item.temperature_minimum_c !== 'number') ||
+      (item.temperature_maximum_c !== null && typeof item.temperature_maximum_c !== 'number') ||
+      typeof item.is_active !== 'boolean' || typeof item.created_at_utc !== 'string' ||
+      (item.created_by_user_id !== null && typeof item.created_by_user_id !== 'string') ||
+      (item.updated_at_utc !== null && typeof item.updated_at_utc !== 'string') ||
+      (item.updated_by_user_id !== null && typeof item.updated_by_user_id !== 'string')) {
+    throw new ApiError(500, 'invalid_storage_location')
+  }
+  return {
+    storage_location_id: item.storage_location_id,
+    warehouse_id: item.warehouse_id,
+    storage_type_code: item.storage_type_code,
+    code: item.code,
+    name: item.name,
+    zone: item.zone,
+    temperature_minimum_c: item.temperature_minimum_c,
+    temperature_maximum_c: item.temperature_maximum_c,
+    is_active: item.is_active,
+    created_at_utc: item.created_at_utc,
+    created_by_user_id: item.created_by_user_id,
+    updated_at_utc: item.updated_at_utc,
+    updated_by_user_id: item.updated_by_user_id,
+  }
+}
+
+async function storageLocationVersion(response: Response): Promise<StorageLocationVersion> {
+  const location = parseStorageLocation(await response.json())
+  const header = response.headers.get('ETag')
+  return { location, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+export async function listStorageTypes(page: number, pageSize: number, search = ''): Promise<StorageTypesPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search })
+  const data: unknown = await (await request('', {}, `storage-types?${query}`)).json()
+  return parsePage(data, parseStorageType, 'invalid_storage_types')
+}
+
+export async function listStorageLocations(
+  warehouseId: number, page: number, pageSize: number, search: string,
+): Promise<StorageLocationsPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search })
+  const data: unknown = await (await request(`${warehouseId}/locations?${query}`, {}, 'warehouses')).json()
+  return parsePage(data, parseStorageLocation, 'invalid_storage_locations')
+}
+
+export async function getStorageLocation(warehouseId: number, locationId: number): Promise<StorageLocationVersion> {
+  return storageLocationVersion(await request(`${warehouseId}/locations/${locationId}`, {}, 'warehouses'))
+}
+
+export async function createStorageLocation(
+  warehouseId: number, fields: StorageLocationFields, userId: string,
+): Promise<StorageLocationVersion> {
+  return withAuthLock(async () => {
+    const current = await me()
+    if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+    if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+    const token = await csrf()
+    return storageLocationVersion(await request(`${warehouseId}/locations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: JSON.stringify(fields),
+    }, 'warehouses'))
+  })
+}
+
+export async function updateStorageLocation(
+  warehouseId: number, locationId: number, fields: StorageLocationFields, etag: string, userId: string,
+): Promise<StorageLocationVersion> {
+  return withAuthLock(async () => {
+    const current = await me()
+    if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+    if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+    const token = await csrf()
+    return storageLocationVersion(await request(`${warehouseId}/locations/${locationId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: JSON.stringify(fields),
+    }, 'warehouses'))
+  })
+}
+
+export type ProductTypeReference = {
+  product_type_code: string
+  name: string
+  description: string | null
+  is_active: boolean
+}
+
+export type ProductCategoryReference = {
+  product_category_id: string
+  parent_category_id: string | null
+  code: string
+  name: string
+  description: string | null
+  is_active: boolean
+}
+
+export type UnitOfMeasureReference = {
+  unit_of_measure_id: string
+  code: string
+  name: string
+  dimension_code: string
+  decimal_places: number
+  is_active: boolean
+}
+
+export type ManufacturerReference = {
+  manufacturer_id: string
+  name: string
+  country_code: string | null
+  website: string | null
+  is_active: boolean
+}
+
+export type ManufacturerFields = Pick<ManufacturerReference, 'name' | 'country_code' | 'website'>
+
+export type Manufacturer = ManufacturerReference & {
+  created_at_utc: string
+  created_by_user_id: string | null
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+}
+
+export type ManufacturerVersion = { manufacturer: Manufacturer; etag: string | null }
+
+export type ProductReferences = {
+  types: ProductTypeReference[]
+  categories: ProductCategoryReference[]
+  units: UnitOfMeasureReference[]
+  manufacturers: ManufacturerReference[]
+}
+
+export type ProductFields = {
+  product_code: string
+  name: string
+  description: string | null
+  product_type_code: string
+  product_category_id: string
+  base_unit_of_measure_id: string
+  manufacturer_id: string | null
+  manufacturer_reference: string | null
+  minimum_stock_quantity: string
+  maximum_stock_quantity: string | null
+  alert_threshold_quantity: string | null
+  shelf_life_days: number | null
+  storage_conditions: string | null
+  safety_data_sheet_uri: string | null
+  is_critical: boolean
+  requires_special_storage: boolean
+}
+
+export type Product = ProductFields & {
+  product_id: string
+  product_type_name: string
+  product_category_code: string
+  product_category_name: string
+  base_unit_code: string
+  base_unit_name: string
+  base_unit_decimal_places: number
+  manufacturer_name: string | null
+  is_active: boolean
+  created_at_utc: string
+  created_by_user_id: string | null
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+}
+
+export type ProductsPage = {
+  items: Product[]
+  page: number
+  page_size: number
+  total_count: number
+}
+
+export type ProductVersion = { product: Product; etag: string | null }
+
+function productObject(value: unknown, code: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ApiError(500, code)
+  return value as Record<string, unknown>
+}
+
+function productString(value: unknown, code: string): string {
+  if (typeof value !== 'string') throw new ApiError(500, code)
+  return value
+}
+
+function productNullableString(value: unknown, code: string): string | null {
+  if (value !== null && typeof value !== 'string') throw new ApiError(500, code)
+  return value
+}
+
+function productBoolean(value: unknown, code: string): boolean {
+  if (typeof value !== 'boolean') throw new ApiError(500, code)
+  return value
+}
+
+function productInteger(value: unknown, code: string): number {
+  if (!isLosslessNumber(value) || !/^(0|[1-9]\d*)$/.test(value.toString())) throw new ApiError(500, code)
+  const parsed = Number(value.toString())
+  if (!Number.isSafeInteger(parsed)) throw new ApiError(500, code)
+  return parsed
+}
+
+function productId(value: unknown, code: string, nullable = false): string | null {
+  if (nullable && value === null) return null
+  if (!isLosslessNumber(value)) throw new ApiError(500, code)
+  const text = value.toString()
+  if (!/^[1-9]\d*$/.test(text) || text.length > 19 ||
+      (text.length === 19 && text > '9223372036854775807')) throw new ApiError(500, code)
+  return text
+}
+
+const PRODUCT_DECIMAL_LIMIT = '999999999999999.9999'
+
+export function normalizeProductQuantity(input: string): string | null {
+  const decimal = input.replace(',', '.')
+  if (!/^\d+(?:\.\d{1,4})?$/.test(decimal)) return null
+  const [whole, fraction = ''] = decimal.split('.')
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '')
+  const normalized = fraction ? `${normalizedWhole}.${fraction}` : normalizedWhole
+  if (normalizedWhole.length > 15 || compareProductQuantities(normalized, PRODUCT_DECIMAL_LIMIT) > 0) return null
+  return normalized
+}
+
+export function compareProductQuantities(left: string, right: string): number {
+  const scaled = (value: string) => {
+    const [whole, fraction = ''] = value.split('.')
+    return BigInt(whole) * 10000n + BigInt((fraction + '0000').slice(0, 4))
+  }
+  const a = scaled(left)
+  const b = scaled(right)
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function productQuantity(value: unknown, code: string, nullable = false): string | null {
+  if (nullable && value === null) return null
+  if (!isLosslessNumber(value)) throw new ApiError(500, code)
+  const normalized = normalizeProductQuantity(value.toString())
+  if (normalized === null) throw new ApiError(500, code)
+  return value.toString()
+}
+
+function parseProductReference<T>(
+  value: unknown, code: string, parseItem: (item: Record<string, unknown>) => T,
+): T[] {
+  if (!Array.isArray(value)) throw new ApiError(500, code)
+  return value.map(item => parseItem(productObject(item, code)))
+}
+
+function parseProductType(item: Record<string, unknown>): ProductTypeReference {
+  const code = 'invalid_product_types'
+  return {
+    product_type_code: productString(item.product_type_code, code),
+    name: productString(item.name, code),
+    description: productNullableString(item.description, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseProductCategory(item: Record<string, unknown>): ProductCategoryReference {
+  const code = 'invalid_product_categories'
+  return {
+    product_category_id: productId(item.product_category_id, code)!,
+    parent_category_id: productId(item.parent_category_id, code, true),
+    code: productString(item.code, code),
+    name: productString(item.name, code),
+    description: productNullableString(item.description, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseUnitOfMeasure(item: Record<string, unknown>): UnitOfMeasureReference {
+  const code = 'invalid_units_of_measure'
+  return {
+    unit_of_measure_id: productId(item.unit_of_measure_id, code)!,
+    code: productString(item.code, code),
+    name: productString(item.name, code),
+    dimension_code: productString(item.dimension_code, code),
+    decimal_places: productInteger(item.decimal_places, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseManufacturer(item: Record<string, unknown>): ManufacturerReference {
+  const code = 'invalid_manufacturers'
+  return {
+    manufacturer_id: productId(item.manufacturer_id, code)!,
+    name: productString(item.name, code),
+    country_code: productNullableString(item.country_code, code),
+    website: productNullableString(item.website, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseManufacturerDetail(value: unknown): Manufacturer {
+  const code = 'invalid_manufacturer'
+  const item = productObject(value, code)
+  return {
+    manufacturer_id: productId(item.manufacturer_id, code)!,
+    name: productString(item.name, code),
+    country_code: productNullableString(item.country_code, code),
+    website: productNullableString(item.website, code),
+    is_active: productBoolean(item.is_active, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productNullableString(item.created_by_user_id, code),
+    updated_at_utc: productNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productNullableString(item.updated_by_user_id, code),
+  }
+}
+
+async function losslessJson(response: Response, code: string): Promise<unknown> {
+  try {
+    return parse(await response.text())
+  } catch {
+    throw new ApiError(500, code)
+  }
+}
+
+async function parseProductVersion(response: Response): Promise<ProductVersion> {
+  const product = parseProduct(await losslessJson(response, 'invalid_product'))
+  const header = response.headers.get('ETag')
+  return { product, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+async function parseManufacturerVersion(response: Response): Promise<ManufacturerVersion> {
+  const manufacturer = parseManufacturerDetail(await losslessJson(response, 'invalid_manufacturer'))
+  const header = response.headers.get('ETag')
+  return { manufacturer, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+function parseProduct(value: unknown): Product {
+  const code = 'invalid_product'
+  const item = productObject(value, code)
+  const productIdValue = productId(item.product_id, code)!
+  const categoryId = productId(item.product_category_id, code)!
+  const unitId = productId(item.base_unit_of_measure_id, code)!
+  const manufacturerId = productId(item.manufacturer_id, code, true)
+  const shelfLife = item.shelf_life_days === null ? null : productInteger(item.shelf_life_days, code)
+  return {
+    product_id: productIdValue,
+    product_code: productString(item.product_code, code),
+    name: productString(item.name, code),
+    description: productNullableString(item.description, code),
+    product_type_code: productString(item.product_type_code, code),
+    product_type_name: productString(item.product_type_name, code),
+    product_category_id: categoryId,
+    product_category_code: productString(item.product_category_code, code),
+    product_category_name: productString(item.product_category_name, code),
+    base_unit_of_measure_id: unitId,
+    base_unit_code: productString(item.base_unit_code, code),
+    base_unit_name: productString(item.base_unit_name, code),
+    base_unit_decimal_places: productInteger(item.base_unit_decimal_places, code),
+    manufacturer_id: manufacturerId,
+    manufacturer_name: productNullableString(item.manufacturer_name, code),
+    manufacturer_reference: productNullableString(item.manufacturer_reference, code),
+    minimum_stock_quantity: productQuantity(item.minimum_stock_quantity, code)!,
+    maximum_stock_quantity: productQuantity(item.maximum_stock_quantity, code, true),
+    alert_threshold_quantity: productQuantity(item.alert_threshold_quantity, code, true),
+    shelf_life_days: shelfLife,
+    storage_conditions: productNullableString(item.storage_conditions, code),
+    safety_data_sheet_uri: productNullableString(item.safety_data_sheet_uri, code),
+    is_critical: productBoolean(item.is_critical, code),
+    requires_special_storage: productBoolean(item.requires_special_storage, code),
+    is_active: productBoolean(item.is_active, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productNullableString(item.created_by_user_id, code),
+    updated_at_utc: productNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productNullableString(item.updated_by_user_id, code),
+  }
+}
+
+export async function listProductReferences(): Promise<ProductReferences> {
+  const paths = ['product-types', 'product-categories', 'units-of-measure', 'manufacturers']
+  const responses = await Promise.all(paths.map(path => request('', {}, path)))
+  const values = await Promise.all(responses.map((response, index) =>
+    losslessJson(response, `invalid_${paths[index].replaceAll('-', '_')}`)))
+  return {
+    types: parseProductReference(values[0], 'invalid_product_types', parseProductType),
+    categories: parseProductReference(values[1], 'invalid_product_categories', parseProductCategory),
+    units: parseProductReference(values[2], 'invalid_units_of_measure', parseUnitOfMeasure),
+    manufacturers: parseProductReference(values[3], 'invalid_manufacturers', parseManufacturer),
+  }
+}
+
+export async function listManufacturers(): Promise<ManufacturerReference[]> {
+  const data = await losslessJson(await request('', {}, 'manufacturers'), 'invalid_manufacturers')
+  return parseProductReference(data, 'invalid_manufacturers', parseManufacturer)
+}
+
+export async function getManufacturer(manufacturerId: string): Promise<ManufacturerVersion> {
+  return parseManufacturerVersion(await request(manufacturerId, {}, 'manufacturers'))
+}
+
+async function assertManufacturerAdmin(userId: string): Promise<void> {
+  const current = await me()
+  if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+}
+
+export async function createManufacturer(fields: ManufacturerFields, userId: string): Promise<ManufacturerVersion> {
+  return withAuthLock(async () => {
+    await assertManufacturerAdmin(userId)
+    const token = await csrf()
+    return parseManufacturerVersion(await request('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: JSON.stringify(fields),
+    }, 'manufacturers'))
+  })
+}
+
+export async function updateManufacturer(
+  manufacturerId: string, fields: ManufacturerFields, etag: string, userId: string,
+): Promise<ManufacturerVersion> {
+  return withAuthLock(async () => {
+    await assertManufacturerAdmin(userId)
+    const token = await csrf()
+    return parseManufacturerVersion(await request(manufacturerId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: JSON.stringify(fields),
+    }, 'manufacturers'))
+  })
+}
+
+export async function listProducts(
+  page: number, pageSize: number, filters: { search: string; productTypeCode: string; productCategoryId: string; isActive: string },
+): Promise<ProductsPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search: filters.search })
+  if (filters.productTypeCode) query.set('productTypeCode', filters.productTypeCode)
+  if (filters.productCategoryId) query.set('productCategoryId', filters.productCategoryId)
+  if (filters.isActive) query.set('isActive', filters.isActive)
+  const data = productObject(await losslessJson(await request('', {}, `products?${query}`), 'invalid_products'), 'invalid_products')
+  if (!Array.isArray(data.items)) throw new ApiError(500, 'invalid_products')
+  const pageNumber = productInteger(data.page, 'invalid_products')
+  const pageSizeValue = productInteger(data.page_size, 'invalid_products')
+  const totalCount = productInteger(data.total_count, 'invalid_products')
+  return { items: data.items.map(parseProduct), page: pageNumber, page_size: pageSizeValue, total_count: totalCount }
+}
+
+export async function getProduct(productId: string): Promise<ProductVersion> {
+  return parseProductVersion(await request(productId, {}, 'products'))
+}
+
+function productWriteJson(fields: ProductFields): string {
+  const validId = (value: string) => /^[1-9]\d{0,18}$/.test(value) &&
+    (value.length < 19 || value <= '9223372036854775807')
+  const normalizedMinimum = normalizeProductQuantity(fields.minimum_stock_quantity)
+  const normalizedMaximum = fields.maximum_stock_quantity === null ? null : normalizeProductQuantity(fields.maximum_stock_quantity)
+  const normalizedAlert = fields.alert_threshold_quantity === null ? null : normalizeProductQuantity(fields.alert_threshold_quantity)
+  if (normalizedMinimum === null || (fields.maximum_stock_quantity !== null && normalizedMaximum === null) ||
+      (fields.alert_threshold_quantity !== null && normalizedAlert === null) ||
+      (normalizedMaximum !== null && compareProductQuantities(normalizedMaximum, normalizedMinimum) < 0) ||
+      !validId(fields.product_category_id) || !validId(fields.base_unit_of_measure_id) ||
+      (fields.manufacturer_id !== null && !validId(fields.manufacturer_id))) {
+    throw new ApiError(400, 'invalid_product_quantity')
+  }
+  const payload = {
+    ...fields,
+    product_category_id: new LosslessNumber(fields.product_category_id),
+    base_unit_of_measure_id: new LosslessNumber(fields.base_unit_of_measure_id),
+    manufacturer_id: fields.manufacturer_id === null ? null : new LosslessNumber(fields.manufacturer_id),
+    minimum_stock_quantity: new LosslessNumber(normalizedMinimum),
+    maximum_stock_quantity: normalizedMaximum === null ? null : new LosslessNumber(normalizedMaximum),
+    alert_threshold_quantity: normalizedAlert === null ? null : new LosslessNumber(normalizedAlert),
+  }
+  const json = stringify(payload)
+  if (!json) throw new ApiError(500, 'invalid_product')
+  return json
+}
+
+async function assertProductAdmin(userId: string): Promise<void> {
+  const current = await me()
+  if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+}
+
+export async function createProduct(fields: ProductFields, userId: string): Promise<ProductVersion> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    const token = await csrf()
+    return parseProductVersion(await request('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: productWriteJson(fields),
+    }, 'products'))
+  })
+}
+
+export async function updateProduct(
+  productId: string, fields: ProductFields, etag: string, userId: string,
+): Promise<ProductVersion> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    const token = await csrf()
+    return parseProductVersion(await request(productId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: productWriteJson(fields),
+    }, 'products'))
+  })
+}
+
+export type ProductUnitConversion = {
+  product_unit_conversion_id: string
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+  dimension_code: string
+  base_units_per_unit: string
+  is_active: boolean
+}
+
+export type ProductUnitConversionCreateFields = {
+  unit_of_measure_id: string
+  base_units_per_unit: string
+}
+
+export type ProductUnitConversionUpdateFields = ProductUnitConversionCreateFields & {
+  is_active: boolean
+}
+
+export type ProductPackaging = {
+  product_packaging_id: string
+  product_unit_conversion_id: string
+  package_code: string
+  name: string
+  barcode: string | null
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+  base_units_per_unit: string
+  is_preferred_purchase_package: boolean
+  is_active: boolean
+}
+
+export type ProductPackagingCreateFields = {
+  product_unit_conversion_id: string
+  package_code: string
+  name: string
+  barcode: string | null
+  is_preferred_purchase_package: boolean
+}
+
+export type ProductPackagingUpdateFields = ProductPackagingCreateFields & {
+  is_active: boolean
+}
+
+const PRODUCT_CONVERSION_DECIMAL_LIMIT = '99999999999.99999999'
+
+export function normalizeProductConversionFactor(input: string): string | null {
+  const decimal = input.replace(',', '.')
+  if (!/^\d+(?:\.\d{1,8})?$/.test(decimal)) return null
+  const [whole, fraction = ''] = decimal.split('.')
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '')
+  const normalized = fraction ? `${normalizedWhole}.${fraction}` : normalizedWhole
+  if (normalizedWhole.length > 11 ||
+      compareProductConversionFactors(normalized, PRODUCT_CONVERSION_DECIMAL_LIMIT) > 0 ||
+      /^0(?:\.0*)?$/.test(normalized)) return null
+  return normalized
+}
+
+export function compareProductConversionFactors(left: string, right: string): number {
+  const scaled = (value: string) => {
+    const [whole, fraction = ''] = value.split('.')
+    return BigInt(whole) * 100000000n + BigInt((fraction + '00000000').slice(0, 8))
+  }
+  const a = scaled(left)
+  const b = scaled(right)
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function parseProductUnitConversion(value: unknown): ProductUnitConversion {
+  const code = 'invalid_product_unit_conversion'
+  const item = productObject(value, code)
+  const factorValue = item.base_units_per_unit
+  if (!isLosslessNumber(factorValue) || normalizeProductConversionFactor(factorValue.toString()) === null)
+    throw new ApiError(500, code)
+  return {
+    product_unit_conversion_id: productId(item.product_unit_conversion_id, code)!,
+    unit_of_measure_id: productId(item.unit_of_measure_id, code)!,
+    unit_code: productString(item.unit_code, code),
+    unit_name: productString(item.unit_name, code),
+    dimension_code: productString(item.dimension_code, code),
+    base_units_per_unit: factorValue.toString(),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseProductPackaging(value: unknown): ProductPackaging {
+  const code = 'invalid_product_packaging'
+  const item = productObject(value, code)
+  const factorValue = item.base_units_per_unit
+  if (!isLosslessNumber(factorValue) || normalizeProductConversionFactor(factorValue.toString()) === null)
+    throw new ApiError(500, code)
+  return {
+    product_packaging_id: productId(item.product_packaging_id, code)!,
+    product_unit_conversion_id: productId(item.product_unit_conversion_id, code)!,
+    package_code: productString(item.package_code, code),
+    name: productString(item.name, code),
+    barcode: productNullableString(item.barcode, code),
+    unit_of_measure_id: productId(item.unit_of_measure_id, code)!,
+    unit_code: productString(item.unit_code, code),
+    unit_name: productString(item.unit_name, code),
+    base_units_per_unit: factorValue.toString(),
+    is_preferred_purchase_package: productBoolean(item.is_preferred_purchase_package, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+async function productUnitList<T>(
+  productIdValue: string, path: string, code: string, parseItem: (item: unknown) => T,
+): Promise<T[]> {
+  const productIdIsValid = /^[1-9]\d{0,18}$/.test(productIdValue) &&
+    (productIdValue.length < 19 || productIdValue <= '9223372036854775807')
+  if (!productIdIsValid) throw new ApiError(400, 'invalid_product_id')
+  const data = await losslessJson(await request(`${productIdValue}/${path}`, {}, 'products'), code)
+  if (!Array.isArray(data)) throw new ApiError(500, code)
+  return data.map(parseItem)
+}
+
+export function listProductUnitConversions(productIdValue: string): Promise<ProductUnitConversion[]> {
+  return productUnitList(productIdValue, 'unit-conversions', 'invalid_product_unit_conversions', parseProductUnitConversion)
+}
+
+export function listProductPackagings(productIdValue: string): Promise<ProductPackaging[]> {
+  return productUnitList(productIdValue, 'packagings', 'invalid_product_packagings', parseProductPackaging)
+}
+
+function productUnitWriteJson(payload: Record<string, unknown>, factor: string): string {
+  const normalizedFactor = normalizeProductConversionFactor(factor)
+  if (normalizedFactor === null) throw new ApiError(400, 'invalid_product_conversion_factor')
+  const json = stringify({
+    ...payload,
+    base_units_per_unit: new LosslessNumber(normalizedFactor),
+  })
+  if (!json) throw new ApiError(500, 'invalid_product_unit_conversion')
+  return json
+}
+
+function validBigintId(value: string): boolean {
+  return /^[1-9]\d{0,18}$/.test(value) &&
+    (value.length < 19 || value <= '9223372036854775807')
+}
+
+export async function createProductUnitConversion(
+  productIdValue: string, fields: ProductUnitConversionCreateFields, userId: string,
+): Promise<ProductUnitConversion> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    if (!validBigintId(productIdValue) || !validBigintId(fields.unit_of_measure_id))
+      throw new ApiError(400, 'invalid_product_unit_conversion')
+    const token = await csrf()
+    const body = productUnitWriteJson({
+      unit_of_measure_id: new LosslessNumber(fields.unit_of_measure_id),
+    }, fields.base_units_per_unit)
+    return parseProductUnitConversion(await losslessJson(await request(`${productIdValue}/unit-conversions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body,
+    }, 'products'), 'invalid_product_unit_conversion'))
+  })
+}
+
+export async function updateProductUnitConversion(
+  productIdValue: string, conversionId: string, fields: ProductUnitConversionUpdateFields, userId: string,
+): Promise<ProductUnitConversion> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    if (!validBigintId(productIdValue) || !validBigintId(conversionId) || !validBigintId(fields.unit_of_measure_id))
+      throw new ApiError(400, 'invalid_product_unit_conversion')
+    const token = await csrf()
+    const body = productUnitWriteJson({
+      unit_of_measure_id: new LosslessNumber(fields.unit_of_measure_id),
+      is_active: fields.is_active,
+    }, fields.base_units_per_unit)
+    return parseProductUnitConversion(await losslessJson(await request(
+      `${productIdValue}/unit-conversions/${conversionId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+        body,
+      }, 'products'), 'invalid_product_unit_conversion'))
+  })
+}
+
+function productPackagingWriteJson<T extends ProductPackagingCreateFields>(
+  fields: T, isActive?: boolean,
+): string {
+  if (!validBigintId(fields.product_unit_conversion_id) ||
+      !fields.package_code.trim() || fields.package_code.length > 40 ||
+      !fields.name.trim() || fields.name.length > 120 ||
+      (fields.barcode !== null && fields.barcode.length > 80) ||
+      (isActive === false && fields.is_preferred_purchase_package))
+    throw new ApiError(400, 'invalid_product_packaging')
+  const json = stringify({
+    product_unit_conversion_id: new LosslessNumber(fields.product_unit_conversion_id),
+    package_code: fields.package_code,
+    name: fields.name,
+    barcode: fields.barcode,
+    is_preferred_purchase_package: fields.is_preferred_purchase_package,
+    ...(isActive === undefined ? {} : { is_active: isActive }),
+  })
+  if (!json) throw new ApiError(500, 'invalid_product_packaging')
+  return json
+}
+
+export async function createProductPackaging(
+  productIdValue: string, fields: ProductPackagingCreateFields, userId: string,
+): Promise<ProductPackaging> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    if (!validBigintId(productIdValue)) throw new ApiError(400, 'invalid_product_id')
+    const token = await csrf()
+    return parseProductPackaging(await losslessJson(await request(`${productIdValue}/packagings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: productPackagingWriteJson(fields),
+    }, 'products'), 'invalid_product_packaging'))
+  })
+}
+
+export async function updateProductPackaging(
+  productIdValue: string, packagingId: string, fields: ProductPackagingUpdateFields, userId: string,
+): Promise<ProductPackaging> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    if (!validBigintId(productIdValue) || !validBigintId(packagingId))
+      throw new ApiError(400, 'invalid_product_packaging')
+    const token = await csrf()
+    return parseProductPackaging(await losslessJson(await request(
+      `${productIdValue}/packagings/${packagingId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+        body: productPackagingWriteJson(fields, fields.is_active),
+      }, 'products'), 'invalid_product_packaging'))
   })
 }
 

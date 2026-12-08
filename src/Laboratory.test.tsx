@@ -24,8 +24,6 @@ beforeEach(() => {
 async function openProfile(fetcher: (url: string, init: RequestInit) => Promise<Response>) {
   vi.stubGlobal('fetch', vi.fn(fetcher))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
-  fireEvent.click(screen.getByRole('button', { name: 'Consulter le profil' }))
   await screen.findByRole('heading', { name: 'Profil du laboratoire' })
 }
 
@@ -83,6 +81,7 @@ it('préremplit, conserve les valeurs optionnelles, les efface avec null et envo
 })
 
 it('valide les champs, affiche les erreurs serveur et permet d’annuler', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
   let writes = 0
   await openProfile(async (url, init) => {
     if (url.endsWith('/me')) return json(user)
@@ -200,6 +199,7 @@ it('empêche une écriture si le compte a changé avant la soumission', async ()
 })
 
 it('après annulation d’un conflit, exige une nouvelle lecture avant modification', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
   let reads = 0
   await openProfile(async (url, init) => {
     if (url.endsWith('/me')) return json(user)

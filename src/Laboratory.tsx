@@ -1,203 +1,524 @@
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { ApiError, getLaboratory, updateLaboratory } from './api'
-import type { LaboratoryFields, LaboratoryVersion, User } from './api'
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { ApiError, getLaboratory, updateLaboratory } from "./api";
+import type { LaboratoryFields, LaboratoryVersion, User } from "./api";
 
 type Props = {
-  user: User
-  onAuthFailure: (error: ApiError, allowRefresh?: boolean) => Promise<User | null>
-  onBusyChange: (busy: boolean) => void
-}
+  user: User;
+  onAuthFailure: (
+    error: ApiError,
+    allowRefresh?: boolean,
+  ) => Promise<User | null>;
+  onBusyChange: (busy: boolean) => void;
+  onPendingChangesChange: (pending: boolean) => void;
+};
 
-type Field = keyof LaboratoryFields
-type Draft = Record<Field, string>
-type FieldErrors = Partial<Record<Field, string>>
+type Field = keyof LaboratoryFields;
+type Draft = Record<Field, string>;
+type FieldErrors = Partial<Record<Field, string>>;
 
-const fields: { key: Field; label: string; max: number; required?: boolean }[] = [
-  { key: 'code', label: 'Code du laboratoire', max: 32, required: true },
-  { key: 'name', label: 'Nom du laboratoire', max: 200, required: true },
-  { key: 'institution_code', label: 'Code de l’institution', max: 32 },
-  { key: 'institution_name', label: 'Nom de l’institution', max: 200 },
-  { key: 'time_zone_id', label: 'Fuseau horaire SQL Server', max: 100, required: true },
-  { key: 'address_line', label: 'Adresse', max: 300 },
-  { key: 'city', label: 'Ville', max: 120 },
-  { key: 'country_code', label: 'Code pays', max: 2 },
-]
+const fields: { key: Field; label: string; max: number; required?: boolean }[] =
+  [
+    { key: "code", label: "Code du laboratoire", max: 32, required: true },
+    { key: "name", label: "Nom du laboratoire", max: 200, required: true },
+    { key: "institution_code", label: "Code de l’institution", max: 32 },
+    { key: "institution_name", label: "Nom de l’institution", max: 200 },
+    {
+      key: "time_zone_id",
+      label: "Fuseau horaire SQL Server",
+      max: 100,
+      required: true,
+    },
+    { key: "address_line", label: "Adresse", max: 300 },
+    { key: "city", label: "Ville", max: 120 },
+    { key: "country_code", label: "Code pays", max: 2 },
+  ];
 
 function toDraft(version: LaboratoryVersion): Draft {
-  const p = version.profile
-  return { code: p.code, name: p.name, institution_code: p.institution_code ?? '', institution_name: p.institution_name ?? '', time_zone_id: p.time_zone_id, address_line: p.address_line ?? '', city: p.city ?? '', country_code: p.country_code ?? '' }
+  const p = version.profile;
+  return {
+    code: p.code,
+    name: p.name,
+    institution_code: p.institution_code ?? "",
+    institution_name: p.institution_name ?? "",
+    time_zone_id: p.time_zone_id,
+    address_line: p.address_line ?? "",
+    city: p.city ?? "",
+    country_code: p.country_code ?? "",
+  };
 }
 
 function validate(draft: Draft): FieldErrors {
-  const errors: FieldErrors = {}
+  const errors: FieldErrors = {};
   for (const field of fields) {
-    const value = draft[field.key]
-    if (!value && field.required) errors[field.key] = 'Ce champ est obligatoire.'
-    else if (value && !value.trim()) errors[field.key] = 'Effacez la valeur ou saisissez un texte non vide.'
-    else if (value !== value.trim()) errors[field.key] = 'Les espaces en début ou fin ne sont pas autorisés.'
-    else if (value.length > field.max) errors[field.key] = `Maximum : ${field.max} caractères.`
+    const value = draft[field.key];
+    if (!value && field.required)
+      errors[field.key] = "Ce champ est obligatoire.";
+    else if (value && !value.trim())
+      errors[field.key] = "Effacez la valeur ou saisissez un texte non vide.";
+    else if (value !== value.trim())
+      errors[field.key] = "Les espaces en début ou fin ne sont pas autorisés.";
+    else if (value.length > field.max)
+      errors[field.key] = `Maximum : ${field.max} caractères.`;
   }
-  if (draft.country_code && !/^[a-zA-Z]{2}$/.test(draft.country_code)) errors.country_code = 'Saisissez exactement deux lettres ASCII.'
-  return errors
+  if (draft.country_code && !/^[a-zA-Z]{2}$/.test(draft.country_code))
+    errors.country_code = "Saisissez exactement deux lettres ASCII.";
+  return errors;
 }
 
 function payload(draft: Draft): LaboratoryFields {
-  return { code: draft.code, name: draft.name, time_zone_id: draft.time_zone_id,
-    institution_code: draft.institution_code || null, institution_name: draft.institution_name || null,
-    address_line: draft.address_line || null, city: draft.city || null, country_code: draft.country_code || null }
+  return {
+    code: draft.code,
+    name: draft.name,
+    time_zone_id: draft.time_zone_id,
+    institution_code: draft.institution_code || null,
+    institution_name: draft.institution_name || null,
+    address_line: draft.address_line || null,
+    city: draft.city || null,
+    country_code: draft.country_code || null,
+  };
 }
 
 function problem(error: unknown): string {
-  if (!(error instanceof ApiError)) return 'Une erreur inattendue est survenue.'
-  if (error.code === 'api_configuration') return 'La configuration de l’adresse API est invalide.'
-  if (error.status === 0) return 'Impossible de joindre le serveur. Vérifiez le réseau, HTTPS et CORS.'
-  if (error.status === 404) return 'Profil non initialisé. Un opérateur doit initialiser l’installation avec LabStock.Setup.'
-  if (error.status === 401) return 'La demande a été refusée : session expirée ou révoquée. Après vérification de la session, relancez-la manuellement si nécessaire.'
-  if (error.status === 403) return 'Accès refusé par le serveur. Vos droits ont peut-être changé.'
-  if (error.status === 428) return 'La version du profil est requise. Relisez le profil avant de sauvegarder.'
-  if (error.status === 400) return 'La demande a été refusée. Vérifiez les champs ou rechargez le profil.'
-  return `Le serveur a refusé la demande ou est indisponible (${error.status}).`
+  if (!(error instanceof ApiError))
+    return "Une erreur inattendue est survenue.";
+  if (error.code === "api_configuration")
+    return "La configuration de l’adresse API est invalide.";
+  if (error.status === 0)
+    return "Impossible de joindre le serveur. Vérifiez le réseau, HTTPS et CORS.";
+  if (error.status === 404)
+    return "Profil non initialisé. Un opérateur doit initialiser l’installation avec LabStock.Setup.";
+  if (error.status === 401)
+    return "La demande a été refusée : session expirée ou révoquée. Après vérification de la session, relancez-la manuellement si nécessaire.";
+  if (error.status === 403)
+    return "Accès refusé par le serveur. Vos droits ont peut-être changé.";
+  if (error.status === 428)
+    return "La version du profil est requise. Relisez le profil avant de sauvegarder.";
+  if (error.status === 400)
+    return "La demande a été refusée. Vérifiez les champs ou rechargez le profil.";
+  return `Le serveur a refusé la demande ou est indisponible (${error.status}).`;
 }
 
 function serverErrors(error: ApiError): FieldErrors {
-  const result: FieldErrors = {}
+  const result: FieldErrors = {};
   for (const field of fields) {
-    const messages = error.errors?.[field.key]
+    const messages = error.errors?.[field.key];
     if (Array.isArray(messages)) {
-      const text = messages.filter((value): value is string => typeof value === 'string').map(value => {
-        if (value === 'Time zone is not supported by SQL Server.') return 'Ce fuseau n’est pas reconnu par SQL Server.'
-        if (value === 'This field is required.') return 'Ce champ est obligatoire.'
-        if (value === 'Use null rather than an empty value.') return 'Effacez la valeur ou saisissez un texte non vide.'
-        if (value === 'Leading and trailing whitespace is not allowed.') return 'Les espaces en début ou fin ne sont pas autorisés.'
-        if (value === 'Country code must contain exactly two ASCII letters.') return 'Saisissez exactement deux lettres ASCII.'
-        const maximum = /^Maximum length is (\d+) characters\.$/.exec(value)
-        return maximum ? `Maximum : ${maximum[1]} caractères.` : value
-      }).join(' ')
-      if (text) result[field.key] = text
+      const text = messages
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => {
+          if (value === "Time zone is not supported by SQL Server.")
+            return "Ce fuseau n’est pas reconnu par SQL Server.";
+          if (value === "This field is required.")
+            return "Ce champ est obligatoire.";
+          if (value === "Use null rather than an empty value.")
+            return "Effacez la valeur ou saisissez un texte non vide.";
+          if (value === "Leading and trailing whitespace is not allowed.")
+            return "Les espaces en début ou fin ne sont pas autorisés.";
+          if (value === "Country code must contain exactly two ASCII letters.")
+            return "Saisissez exactement deux lettres ASCII.";
+          const maximum = /^Maximum length is (\d+) characters\.$/.exec(value);
+          return maximum ? `Maximum : ${maximum[1]} caractères.` : value;
+        })
+        .join(" ");
+      if (text) result[field.key] = text;
     }
   }
-  return result
+  return result;
 }
 
 function Details({ version }: { version: LaboratoryVersion }) {
-  return <dl className="profile-details">{fields.map(field => <div key={field.key}><dt>{field.label}</dt><dd>{version.profile[field.key] || 'Non renseigné'}</dd></div>)}<div><dt>État</dt><dd>{version.profile.is_active ? 'Actif' : 'Inactif'}</dd></div></dl>
+  return (
+    <dl className="profile-details">
+      {fields.map((field) => (
+        <div key={field.key}>
+          <dt>{field.label}</dt>
+          <dd>{version.profile[field.key] || "Non renseigné"}</dd>
+        </div>
+      ))}
+      <div>
+        <dt>État</dt>
+        <dd>{version.profile.is_active ? "Actif" : "Inactif"}</dd>
+      </div>
+    </dl>
+  );
 }
 
-export default function Laboratory({ user, onAuthFailure, onBusyChange }: Props) {
-  const [version, setVersion] = useState<LaboratoryVersion | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [latest, setLatest] = useState<LaboratoryVersion | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
-  const [needsVerification, setNeedsVerification] = useState(false)
-  const [confirmReplace, setConfirmReplace] = useState(false)
-  const [reload, setReload] = useState(0)
-  const active = useRef(true)
-  const busyRef = useRef(false)
+export default function Laboratory({
+  user,
+  onAuthFailure,
+  onBusyChange,
+  onPendingChangesChange,
+}: Props) {
+  const [version, setVersion] = useState<LaboratoryVersion | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [latest, setLatest] = useState<LaboratoryVersion | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [reload, setReload] = useState(0);
+  const active = useRef(true);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    active.current = true
-    let cancelled = false
+    const baseline = version ? toDraft(version) : null;
+    const changedDraft =
+      editing &&
+      user.role === "Admin" &&
+      draft !== null &&
+      version !== null &&
+      baseline !== null &&
+      fields.some((field) => draft[field.key] !== baseline[field.key]);
+    onPendingChangesChange(needsVerification || changedDraft);
+    return () => onPendingChangesChange(false);
+  }, [
+    draft,
+    editing,
+    needsVerification,
+    onPendingChangesChange,
+    user.role,
+    version,
+  ]);
+
+  useEffect(() => {
+    active.current = true;
+    let cancelled = false;
     async function initialLoad() {
       try {
-        let result: LaboratoryVersion
+        let result: LaboratoryVersion;
         try {
-          result = await getLaboratory()
+          result = await getLaboratory();
         } catch (e) {
-          if (!(e instanceof ApiError) || (e.status !== 401 && e.status !== 403)) throw e
-          const current = await onAuthFailure(e)
-          if (e.status !== 401 || !current || current.id !== user.id || current.password_change_required) throw e
+          if (
+            !(e instanceof ApiError) ||
+            (e.status !== 401 && e.status !== 403)
+          )
+            throw e;
+          const current = await onAuthFailure(e);
+          if (
+            e.status !== 401 ||
+            !current ||
+            current.id !== user.id ||
+            current.password_change_required
+          )
+            throw e;
           try {
-            result = await getLaboratory()
+            result = await getLaboratory();
           } catch (retryError) {
-            if (retryError instanceof ApiError && (retryError.status === 401 || retryError.status === 403)) await onAuthFailure(retryError, false)
-            throw retryError
+            if (
+              retryError instanceof ApiError &&
+              (retryError.status === 401 || retryError.status === 403)
+            )
+              await onAuthFailure(retryError, false);
+            throw retryError;
           }
         }
-        if (!cancelled) { setVersion(result); setDraft(toDraft(result)); setError('') }
+        if (!cancelled) {
+          setVersion(result);
+          setDraft(toDraft(result));
+          setError("");
+        }
       } catch (e) {
-        if (!cancelled) setError(problem(e))
+        if (!cancelled) setError(problem(e));
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setLoading(false);
       }
     }
-    void initialLoad()
-    return () => { cancelled = true; active.current = false }
-  }, [user.id, onAuthFailure, reload])
+    void initialLoad();
+    return () => {
+      cancelled = true;
+      active.current = false;
+    };
+  }, [user.id, onAuthFailure, reload]);
 
   async function checkLatest() {
-    if (busyRef.current) return
-    busyRef.current = true; onBusyChange(true); setBusy(true); setError(''); setLatest(null); setConfirmReplace(false)
+    if (busyRef.current) return;
+    busyRef.current = true;
+    onBusyChange(true);
+    setBusy(true);
+    setError("");
+    setLatest(null);
+    setConfirmReplace(false);
     try {
-      const result = await getLaboratory()
+      const result = await getLaboratory();
       if (active.current) {
-        if (editing && user.role === 'Admin') setLatest(result)
-        else { setVersion(result); setDraft(toDraft(result)); setNeedsVerification(false); setNotice('Dernière version chargée.') }
+        if (editing && user.role === "Admin") setLatest(result);
+        else {
+          setVersion(result);
+          setDraft(toDraft(result));
+          setNeedsVerification(false);
+          setNotice("Dernière version chargée.");
+        }
       }
     } catch (e) {
-      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) await onAuthFailure(e)
-      if (active.current) setError(problem(e))
-    } finally { busyRef.current = false; onBusyChange(false); if (active.current) setBusy(false) }
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403))
+        await onAuthFailure(e);
+      if (active.current) setError(problem(e));
+    } finally {
+      busyRef.current = false;
+      onBusyChange(false);
+      if (active.current) setBusy(false);
+    }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busyRef.current || !draft || !version?.etag || needsVerification || user.role !== 'Admin') return
-    const errors = validate(draft)
-    setFieldErrors(errors)
-    if (Object.keys(errors).length) { setError('Corrigez les champs indiqués avant de sauvegarder.'); return }
-    busyRef.current = true; onBusyChange(true); setBusy(true); setError(''); setNotice('')
+    event.preventDefault();
+    if (
+      busyRef.current ||
+      !draft ||
+      !version?.etag ||
+      needsVerification ||
+      user.role !== "Admin"
+    )
+      return;
+    const errors = validate(draft);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setError("Corrigez les champs indiqués avant de sauvegarder.");
+      return;
+    }
+    busyRef.current = true;
+    onBusyChange(true);
+    setBusy(true);
+    setError("");
+    setNotice("");
     try {
-      const result = await updateLaboratory(payload(draft), version.etag, user.id)
-      if (!active.current) return
-      setVersion(result); setDraft(toDraft(result)); setEditing(false); setFieldErrors({})
-      setNotice('Profil enregistré.')
+      const result = await updateLaboratory(
+        payload(draft),
+        version.etag,
+        user.id,
+      );
+      if (!active.current) return;
+      setVersion(result);
+      setDraft(toDraft(result));
+      setEditing(false);
+      setFieldErrors({});
+      setNotice("Profil enregistré.");
     } catch (e) {
-      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) await onAuthFailure(e)
-      if (!active.current) return
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403))
+        await onAuthFailure(e);
+      if (!active.current) return;
       if (e instanceof ApiError && e.status === 412) {
-        setNeedsVerification(true); setError('Une autre modification a eu lieu. Votre brouillon est conservé ; consultez la dernière version avant de le remplacer.')
-      } else if (!(e instanceof ApiError) || e.status === 0 || e.status >= 500) {
-        setNeedsVerification(true); setError('Résultat de sauvegarde inconnu : le serveur a peut-être enregistré la modification. Vérifiez la dernière version sans répéter la demande.')
+        setNeedsVerification(true);
+        setError(
+          "Une autre modification a eu lieu. Votre brouillon est conservé ; consultez la dernière version avant de le remplacer.",
+        );
+      } else if (
+        !(e instanceof ApiError) ||
+        e.status === 0 ||
+        e.status >= 500
+      ) {
+        setNeedsVerification(true);
+        setError(
+          "Résultat de sauvegarde inconnu : le serveur a peut-être enregistré la modification. Vérifiez la dernière version sans répéter la demande.",
+        );
       } else {
-        if (e.status === 428) setNeedsVerification(true)
-        if (e.status === 400) setFieldErrors(serverErrors(e))
-        setError(problem(e))
+        if (e.status === 428) setNeedsVerification(true);
+        if (e.status === 400) setFieldErrors(serverErrors(e));
+        setError(problem(e));
       }
-    } finally { busyRef.current = false; onBusyChange(false); if (active.current) setBusy(false) }
+    } finally {
+      busyRef.current = false;
+      onBusyChange(false);
+      if (active.current) setBusy(false);
+    }
   }
 
-  return <section>
-    <span className="eyebrow">ORGANISATION</span><h1>Profil du laboratoire</h1>
-    {loading && <p role="status">Chargement du profil…</p>}
-    {error && <p className="error" role="alert">{error}</p>}
-    {notice && <p className="notice" role="status">{notice}</p>}
-    {!loading && !version && <button className="quiet" onClick={() => { setLoading(true); setReload(value => value + 1) }}>Réessayer</button>}
-    {version && <>
-      {!version.etag && <p className="error" role="alert">Version ETag absente ou inaccessible : la sauvegarde est désactivée. Vérifiez CORS et rechargez le profil.</p>}
-      {!editing || user.role !== 'Admin' ? <div className="panel profile-panel"><Details version={version} />{user.role === 'Admin' && <button disabled={busy || needsVerification} onClick={() => { setEditing(true); setError(''); setNotice('') }}>Modifier le profil</button>}</div> :
-        <form className="panel profile-panel" onSubmit={save} noValidate>
-          <p>Les champs facultatifs peuvent être effacés. Les champs obligatoires sont indiqués.</p>
-          {draft && fields.map(field => <div key={field.key}>
-            <label htmlFor={`lab-${field.key}`}>{field.label} {field.required ? '(obligatoire)' : '(facultatif)'}</label>
-            <input id={`lab-${field.key}`} value={draft[field.key]} required={field.required} maxLength={field.max} disabled={busy}
-              aria-invalid={!!fieldErrors[field.key]} aria-describedby={fieldErrors[field.key] ? `lab-error-${field.key}` : undefined}
-              onChange={event => setDraft({ ...draft, [field.key]: event.target.value })} />
-            {fieldErrors[field.key] && <p className="field-error" id={`lab-error-${field.key}`}>{fieldErrors[field.key]}</p>}
-          </div>)}
-          <p className="field-help">Le fuseau doit correspondre exactement à un nom reconnu par le SQL Server de l’installation.</p>
-          <div className="actions"><button type="submit" disabled={busy || !version.etag || needsVerification}>{busy ? 'En cours…' : 'Enregistrer'}</button>
-            <button type="button" className="quiet" disabled={busy} onClick={() => { setDraft(toDraft(version)); setEditing(false); setFieldErrors({}); setError(''); setLatest(null); setConfirmReplace(false); if (needsVerification) setNotice('La version affichée peut être périmée. Lisez la dernière version.')}}>Annuler</button></div>
-        </form>}
-      {needsVerification && <div className="panel recovery"><p>{editing && user.role === 'Admin' ? 'Votre brouillon reste intact pendant la lecture de vérification.' : 'La version affichée peut être périmée.'}</p><button className="quiet" disabled={busy} onClick={checkLatest}>Lire la dernière version</button>
-        {latest && editing && user.role === 'Admin' && <><h2>Dernière version du serveur</h2><Details version={latest} /><button className="quiet" disabled={busy} onClick={() => setConfirmReplace(true)}>Utiliser cette version</button>
-          {confirmReplace && <div><p>Cette action abandonnera votre brouillon. Confirmer ?</p><div className="actions"><button type="button" onClick={() => { setVersion(latest); setDraft(toDraft(latest)); setLatest(null); setNeedsVerification(false); setConfirmReplace(false); setError(''); setFieldErrors({}) }}>Abandonner le brouillon</button><button type="button" className="quiet" onClick={() => setConfirmReplace(false)}>Conserver mon brouillon</button></div></div>}</>}
-      </div>}
-    </>}
-  </section>
+  function cancelEditing() {
+    const baseline = version ? toDraft(version) : null;
+    const changedDraft =
+      draft !== null &&
+      baseline !== null &&
+      fields.some((field) => draft[field.key] !== baseline[field.key]);
+    if (
+      (changedDraft || needsVerification) &&
+      !window.confirm(
+        "Abandonner le brouillon ou l’état à vérifier ? Cette action ne modifiera pas les données du serveur.",
+      )
+    )
+      return;
+    if (version) setDraft(toDraft(version));
+    setEditing(false);
+    setFieldErrors({});
+    setError("");
+    setLatest(null);
+    setConfirmReplace(false);
+    if (needsVerification)
+      setNotice(
+        "La version affichée peut être périmée. Lisez la dernière version.",
+      );
+  }
+
+  return (
+    <section>
+      <span className="eyebrow">ORGANISATION</span>
+      <h1 tabIndex={-1}>Profil du laboratoire</h1>
+      {loading && <p role="status">Chargement du profil…</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+      {!loading && !version && (
+        <button
+          className="quiet"
+          onClick={() => {
+            setLoading(true);
+            setReload((value) => value + 1);
+          }}
+        >
+          Réessayer
+        </button>
+      )}
+      {version && (
+        <>
+          {!version.etag && (
+            <p className="error" role="alert">
+              Version ETag absente ou inaccessible : la sauvegarde est
+              désactivée. Vérifiez CORS et rechargez le profil.
+            </p>
+          )}
+          {!editing || user.role !== "Admin" ? (
+            <div className="panel profile-panel">
+              <Details version={version} />
+              {user.role === "Admin" && (
+                <button
+                  disabled={busy || needsVerification}
+                  onClick={() => {
+                    setEditing(true);
+                    setError("");
+                    setNotice("");
+                  }}
+                >
+                  Modifier le profil
+                </button>
+              )}
+            </div>
+          ) : (
+            <form className="panel profile-panel" onSubmit={save} noValidate>
+              <p>
+                Les champs facultatifs peuvent être effacés. Les champs
+                obligatoires sont indiqués.
+              </p>
+              {draft &&
+                fields.map((field) => (
+                  <div key={field.key}>
+                    <label htmlFor={`lab-${field.key}`}>
+                      {field.label}{" "}
+                      {field.required ? "(obligatoire)" : "(facultatif)"}
+                    </label>
+                    <input
+                      id={`lab-${field.key}`}
+                      value={draft[field.key]}
+                      required={field.required}
+                      maxLength={field.max}
+                      disabled={busy}
+                      aria-invalid={!!fieldErrors[field.key]}
+                      aria-describedby={
+                        fieldErrors[field.key]
+                          ? `lab-error-${field.key}`
+                          : undefined
+                      }
+                      onChange={(event) =>
+                        setDraft({ ...draft, [field.key]: event.target.value })
+                      }
+                    />
+                    {fieldErrors[field.key] && (
+                      <p className="field-error" id={`lab-error-${field.key}`}>
+                        {fieldErrors[field.key]}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              <p className="field-help">
+                Le fuseau doit correspondre exactement à un nom reconnu par le
+                SQL Server de l’installation.
+              </p>
+              <div className="actions">
+                <button
+                  type="submit"
+                  disabled={busy || !version.etag || needsVerification}
+                >
+                  {busy ? "En cours…" : "Enregistrer"}
+                </button>
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={busy}
+                  onClick={cancelEditing}
+                >
+                  Annuler
+                </button>
+              </div>
+            </form>
+          )}
+          {needsVerification && (
+            <div className="panel recovery">
+              <p>
+                {editing && user.role === "Admin"
+                  ? "Votre brouillon reste intact pendant la lecture de vérification."
+                  : "La version affichée peut être périmée."}
+              </p>
+              <button className="quiet" disabled={busy} onClick={checkLatest}>
+                Lire la dernière version
+              </button>
+              {latest && editing && user.role === "Admin" && (
+                <>
+                  <h2>Dernière version du serveur</h2>
+                  <Details version={latest} />
+                  <button
+                    className="quiet"
+                    disabled={busy}
+                    onClick={() => setConfirmReplace(true)}
+                  >
+                    Utiliser cette version
+                  </button>
+                  {confirmReplace && (
+                    <div>
+                      <p>
+                        Cette action abandonnera votre brouillon. Confirmer ?
+                      </p>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVersion(latest);
+                            setDraft(toDraft(latest));
+                            setLatest(null);
+                            setNeedsVerification(false);
+                            setConfirmReplace(false);
+                            setError("");
+                            setFieldErrors({});
+                          }}
+                        >
+                          Abandonner le brouillon
+                        </button>
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={() => setConfirmReplace(false)}
+                        >
+                          Conserver mon brouillon
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
 }

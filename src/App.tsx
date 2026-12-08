@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError, changePassword, login, logout, passwordValid, session } from './api'
 import Laboratory from './Laboratory'
+import CatalogueProducts from './CatalogueProducts'
+import CatalogueManufacturers from './CatalogueManufacturers'
+import Sidebar from './Sidebar'
+import type { Page } from './Sidebar'
+import { StorageLocationsPage } from './StorageLocations'
 import Users from './Users'
 import Warehouses from './Warehouses'
 
 type User = Awaited<ReturnType<typeof session>>
-type Page = 'organisation' | 'password' | 'laboratory' | 'users' | 'warehouses'
 
 function message(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Une erreur inattendue est survenue. Réessayez.'
@@ -29,7 +33,7 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  const [page, setPage] = useState<Page>('organisation')
+  const [page, setPage] = useState<Page>('laboratory')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [current, setCurrent] = useState('')
@@ -40,6 +44,43 @@ export default function App() {
   const busyRef = useRef(false)
   const pendingVerification = useRef(false)
   const manualReconnect = useRef(false)
+  const pageRef = useRef(page)
+  const pendingScreenChangesRef = useRef(false)
+  const pendingProductChangesRef = useRef(false)
+  const pendingManufacturerChangesRef = useRef(false)
+  const passwordDraftRef = useRef(false)
+  const [catalogueReferenceVersion, setCatalogueReferenceVersion] = useState(0)
+
+  const reportPendingScreenChanges = useCallback((pending: boolean) => {
+    pendingScreenChangesRef.current = pending
+  }, [])
+  const reportProductChanges = useCallback((pending: boolean) => {
+    pendingProductChangesRef.current = pending
+    pendingScreenChangesRef.current = pending
+  }, [])
+  const reportManufacturerChanges = useCallback((pending: boolean) => {
+    pendingManufacturerChangesRef.current = pending
+    pendingScreenChangesRef.current = pending
+  }, [])
+  const hasPendingScreenChanges = () => pendingScreenChangesRef.current ||
+    pendingProductChangesRef.current || pendingManufacturerChangesRef.current ||
+    (page === 'password' && Boolean(current || next || confirmation))
+  const confirmLeavingScreen = () => !hasPendingScreenChanges() || window.confirm(
+    'Quitter cet écran ? Tout contenu non enregistré ou résultat à vérifier présent ici sera perdu. Aucune mutation ne sera rejouée.',
+  )
+  const navigate = (nextPage: Page) => {
+    if (nextPage === page) return
+    if (!confirmLeavingScreen()) return
+    if (page === 'products' || page === 'manufacturers') {
+      if (nextPage !== 'products' && nextPage !== 'manufacturers') {
+        pendingProductChangesRef.current = false
+        pendingManufacturerChangesRef.current = false
+      }
+    } else pendingScreenChangesRef.current = false
+    pendingScreenChangesRef.current = false
+    if (page === 'password') { setCurrent(''); setNext(''); setConfirmation('') }
+    setPage(nextPage)
+  }
 
   const announce = () => channel.current?.postMessage('session-changed')
   const verify = useCallback(async (allowRefresh: boolean, initial = false) => {
@@ -48,6 +89,10 @@ export default function App() {
       const currentUser = await session(allowRefresh)
       if (requestId !== generation.current) return
       setUser(currentUser)
+      if (currentUser.role !== 'Admin' && pageRef.current === 'users') {
+        pendingScreenChangesRef.current = false
+        setPage('laboratory')
+      }
       setError('')
     } catch (e) {
       if (requestId !== generation.current) return
@@ -60,14 +105,34 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
+
+  useEffect(() => {
+    const preventLeavingDuringRequest = (event: BeforeUnloadEvent) => {
+      if (!busyRef.current && !pendingScreenChangesRef.current && !pendingProductChangesRef.current &&
+          !pendingManufacturerChangesRef.current && !passwordDraftRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', preventLeavingDuringRequest)
+    return () => window.removeEventListener('beforeunload', preventLeavingDuringRequest)
+  }, [])
+
+  useEffect(() => {
+    passwordDraftRef.current = page === 'password' && Boolean(current || next || confirmation)
+  }, [page, current, next, confirmation])
+
   const profileAuthFailure = useCallback(async (failure: ApiError, allowRefresh = true): Promise<User | null> => {
     const requestId = ++generation.current
     try {
       const currentUser = await session(failure.status === 401 && allowRefresh)
       if (requestId !== generation.current) return null
       setUser(currentUser)
-      if ((page === 'users' && failure.status === 403) || (page === 'warehouses' && failure.status === 403 && currentUser.role !== 'Admin')) {
-        setPage('organisation')
+      if ((page === 'users' && (failure.status === 403 || currentUser.role !== 'Admin')) || ((page === 'warehouses' || page === 'storage-locations') && failure.status === 403 && currentUser.role !== 'Admin')) {
+        pendingScreenChangesRef.current = false
+        setPage('laboratory')
         setError(failure.code === 'account_changed' ? 'Le compte ou le rôle a changé : la modification n’a pas été envoyée.' : 'Accès refusé : vos droits ont changé ou le serveur refuse cette opération.')
       } else if (failure.code === 'account_changed') setError('Le compte ou le rôle a changé : la modification n’a pas été envoyée.')
       return currentUser
@@ -107,6 +172,21 @@ export default function App() {
     }
   }, [verify])
 
+  useEffect(() => {
+    if (loading) return
+    document.querySelector<HTMLElement>('.content > section:not([hidden]) h1')?.focus()
+  }, [page, loading, user?.id])
+
+  const manufacturerCreated = useCallback(() => {
+    setCatalogueReferenceVersion(version => version + 1)
+  }, [])
+
+  const clearPendingDrafts = () => {
+    pendingScreenChangesRef.current = false
+    pendingProductChangesRef.current = false
+    pendingManufacturerChangesRef.current = false
+  }
+
   const begin = () => { generation.current++; busyRef.current = true; setBusy(true); setError(''); setNotice('') }
   const finish = () => {
     busyRef.current = false
@@ -124,7 +204,7 @@ export default function App() {
     generation.current++
     pendingVerification.current = false
     manualReconnect.current = true
-    setUser(null); setPage('organisation')
+    setUser(null); setPage('laboratory')
     setError('Votre compte a été désactivé et votre session révoquée. Contactez un administrateur.')
     announce()
   }
@@ -132,7 +212,7 @@ export default function App() {
     generation.current++
     pendingVerification.current = false
     manualReconnect.current = true
-    setUser(null); setPage('organisation')
+    setUser(null); setPage('laboratory')
     setError('Résultat de désactivation inconnu : le compte peut être désactivé et la session peut rester active. Vérifiez auprès d’un administrateur avant de vous reconnecter.')
     announce()
   }
@@ -145,7 +225,8 @@ export default function App() {
       manualReconnect.current = false
       setUser(loggedIn)
       setPassword('')
-      setPage('organisation')
+      clearPendingDrafts()
+      setPage('laboratory')
     } catch (e) {
       setPassword('')
       setError(e instanceof ApiError && e.status === 401
@@ -157,16 +238,19 @@ export default function App() {
   }
 
   const onLogout = async () => {
+    if (!confirmLeavingScreen()) return
     begin()
     try {
       const response = await logout()
       if (await response.json() !== true) throw new ApiError(500)
       setUser(null)
+      clearPendingDrafts()
       setCurrent(''); setNext(''); setConfirmation('')
       setNotice('Vous êtes déconnecté.')
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setUser(null)
+        clearPendingDrafts()
         setCurrent(''); setNext(''); setConfirmation('')
       } else if (e instanceof ApiError && e.status === 403) {
         await verify(false)
@@ -200,30 +284,42 @@ export default function App() {
   const mandatory = user?.password_change_required === true
   return (
     <div className="app">
-      <header className="topbar"><div className="brand"><span className="brand-mark" aria-hidden="true">L</span><span>LabStock<small>Gestion de laboratoire</small></span></div>{user && <div className="account"><span>{user.name} <small>{user.role === 'Admin' ? 'Administrateur' : 'Utilisateur'}</small></span><button className="quiet" onClick={onLogout} disabled={busy}>Déconnexion</button></div>}</header>
+      <header className={`topbar${user ? ' authenticated-topbar' : ''}`}>{!user && <div className="brand"><span className="brand-mark" aria-hidden="true">L</span><span>LabStock<small>Gestion de laboratoire</small></span></div>}{user && <div className="account"><span>{user.name} <small>{user.role === 'Admin' ? 'Administrateur' : 'Utilisateur'}</small></span></div>}</header>
       {loading ? <main className="center"><p role="status">Vérification de la session…</p></main> : !user ? (
-        <main className="center"><section className="card login"><span className="eyebrow">ESPACE SÉCURISÉ</span><h1>Connexion</h1><p>Accédez à votre espace de laboratoire.</p>
+        <main className="center"><section className="card login"><span className="eyebrow">ESPACE SÉCURISÉ</span><h1 tabIndex={-1}>Connexion</h1><p>Accédez à votre espace de laboratoire.</p>
           {notice && <p className="notice" role="status">{notice}</p>}
           {error && <p className="error" role="alert">{error}</p>}
           <form onSubmit={onLogin} noValidate>
-            <label htmlFor="email">Adresse e-mail</label><input id="email" type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required />
-            <label htmlFor="password">Mot de passe</label><input id="password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required />
+            <label htmlFor="email">Adresse e-mail (obligatoire)</label><input id="email" type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required />
+            <label htmlFor="password">Mot de passe (obligatoire)</label><input id="password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required />
             <button type="submit" disabled={busy}>{busy ? 'Connexion en cours…' : 'Se connecter'}</button>
           </form><p className="help">Votre compte est créé par un administrateur. Contactez-le si vous ne pouvez pas accéder à votre compte.</p>
         </section></main>
       ) : (
-        <div className="layout">
-          {!mandatory && <nav className="sidebar" aria-label="Navigation principale"><div className="nav-heading">ESPACE DE TRAVAIL</div><button disabled={busy} className={page === 'organisation' ? 'active' : ''} onClick={() => setPage('organisation')}>Organisation</button><button disabled={busy} className={page === 'password' ? 'active' : ''} onClick={() => setPage('password')}>Mot de passe</button></nav>}
+        <div className="app-layout">
+          <Sidebar role={user.role} page={mandatory ? 'password' : page} passwordOnly={mandatory} busy={busy} onNavigate={navigate} onLogout={onLogout} />
           <main className="content">
+            {!mandatory && page !== 'laboratory' && <nav className="breadcrumb" aria-label="Fil d’Ariane">
+              <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : 'Organisation'}</span>
+              <span aria-hidden="true">/</span>
+              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : 'Entrepôts'}</span>
+            </nav>}
             {error && <p className="error" role="alert">{error}</p>}
             {notice && <p className="notice" role="status">{notice}</p>}
-            {mandatory || page === 'password' ? <section className="panel"><span className="eyebrow">SÉCURITÉ DU COMPTE</span><h1>{mandatory ? 'Changement de mot de passe obligatoire' : 'Changer mon mot de passe'}</h1><p>{mandatory ? 'Avant de continuer, choisissez un nouveau mot de passe. Une nouvelle connexion sera nécessaire.' : 'Après modification, toutes vos sessions seront fermées et vous devrez vous reconnecter.'}</p>
+            {mandatory || page === 'password' ? <section className="panel"><span className="eyebrow">SÉCURITÉ DU COMPTE</span><h1 tabIndex={-1}>{mandatory ? 'Changement de mot de passe obligatoire' : 'Changer mon mot de passe'}</h1><p>{mandatory ? 'Avant de continuer, choisissez un nouveau mot de passe. Une nouvelle connexion sera nécessaire.' : 'Après modification, toutes vos sessions seront fermées et vous devrez vous reconnecter.'}</p>
               <form onSubmit={onChange} noValidate>
                 <label htmlFor="current">Mot de passe actuel</label><input id="current" type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} required />
                 <label htmlFor="new-password">Nouveau mot de passe</label><input id="new-password" type="password" autoComplete="new-password" aria-describedby="password-help" value={next} onChange={e => setNext(e.target.value)} required /><p id="password-help" className="field-help">Au moins 8 caractères, pas uniquement des espaces, et au plus 72 octets UTF-8.</p>
                 <label htmlFor="confirmation">Confirmer le nouveau mot de passe</label><input id="confirmation" type="password" autoComplete="new-password" value={confirmation} onChange={e => setConfirmation(e.target.value)} required />
                 <button disabled={busy}>{busy ? 'Modification en cours…' : 'Modifier mon mot de passe'}</button>
-              </form></section> : page === 'laboratory' ? <Laboratory key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} /> : page === 'users' && user.role === 'Admin' ? <Users key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onSelfDeactivated={selfDeactivated} onSelfDeactivationUncertain={selfDeactivationUncertain} /> : page === 'warehouses' ? <Warehouses key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} /> : <section><span className="eyebrow">ESPACE DE TRAVAIL</span><h1>Organisation</h1><p>Gérez les informations de votre laboratoire.</p><div className="tiles"><article><h2>Profil du laboratoire</h2><p>Informations du laboratoire.</p><button onClick={() => setPage('laboratory')}>Consulter le profil</button></article>{user.role === 'Admin' && <article><h2>Utilisateurs</h2><p>Gestion des comptes et des accès.</p><button onClick={() => setPage('users')}>Gérer les utilisateurs</button></article>}<article><h2>Entrepôts</h2><p>Consultation pour Admin et Utilisateur ; création et modification réservées à Admin.</p><button onClick={() => setPage('warehouses')}>Consulter les entrepôts</button></article><article><h2>Emplacements</h2><p>La gestion des emplacements n’est pas encore disponible.</p><span>À venir</span></article></div></section>}
+              </form></section> : page === 'laboratory' ? <Laboratory key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'users' && user.role === 'Admin' ? <Users key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} onSelfDeactivated={selfDeactivated} onSelfDeactivationUncertain={selfDeactivationUncertain} /> : page === 'warehouses' ? <Warehouses key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'storage-locations' ? <StorageLocationsPage key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'products' || page === 'manufacturers' ? <>
+                <section hidden={page !== 'products'}>
+                  <CatalogueProducts key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportProductChanges} referenceVersion={catalogueReferenceVersion} />
+                </section>
+                <section hidden={page !== 'manufacturers'}>
+                  <CatalogueManufacturers key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportManufacturerChanges} onManufacturerCreated={manufacturerCreated} />
+                </section>
+              </> : null}
           </main>
         </div>
       )}

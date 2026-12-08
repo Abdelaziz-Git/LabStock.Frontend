@@ -26,8 +26,8 @@ beforeEach(() => {
 async function openWarehouses(fetcher: (url: string, init: RequestInit) => Promise<Response>) {
   vi.stubGlobal('fetch', vi.fn(fetcher))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
-  fireEvent.click(screen.getByRole('button', { name: 'Consulter les entrepôts' }))
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Entrepôts' }))
   await screen.findByRole('heading', { name: 'Entrepôts' })
 }
 
@@ -116,7 +116,9 @@ it('crée avec les seuls champs autorisés, cookies et CSRF ; affiche un code du
   })
   await screen.findByRole('heading', { name: 'WH-1' })
   fireEvent.click(screen.getByRole('button', { name: 'Créer un entrepôt' }))
-  const form = screen.getByRole('heading', { name: 'Créer un entrepôt' }).closest('form')!
+  const dialog = screen.getByRole('dialog', { name: 'Créer un entrepôt' })
+  expect(dialog).toBeInTheDocument()
+  const form = within(dialog).getByLabelText('Code (obligatoire)').closest('form')!
   fireEvent.click(within(form).getByRole('button', { name: 'Créer' }))
   expect(within(form).getAllByText('Ce champ est obligatoire.')).toHaveLength(2)
   fireEvent.change(within(form).getByLabelText('Code (obligatoire)'), { target: { value: 'WH-NEW' } })
@@ -153,6 +155,7 @@ it('confirme une création réussie avec le DTO et l’ETag de la réponse', asy
   expect(writes).toBe(1)
   resolveCreate!(json({ ...warehouse('Nouveau'), warehouse_id: 8, code: 'WH-NEW' }, 201, { ETag: tag2 }))
   await screen.findByText('Entrepôt créé.')
+  expect(screen.getByRole('dialog', { name: 'Détail de l’entrepôt' })).toBeInTheDocument()
   expect(sent).toEqual({ code: 'WH-NEW', name: 'Nouveau' })
   expect(screen.getByText('Nouveau')).toBeInTheDocument()
 })
@@ -210,10 +213,13 @@ it('lit le détail avec ETag et modifie en envoyant exactement If-Match et le no
   await screen.findByRole('heading', { name: 'WH-1' })
   fireEvent.click(screen.getByRole('button', { name: /Consulter l’entrepôt WH-1/ }))
   await screen.findByText('Entrepôt principal')
+  expect(screen.getByRole('dialog', { name: 'Détail de l’entrepôt' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Modifier l’entrepôt' }))
+  expect(screen.getByRole('dialog', { name: 'Modifier l’entrepôt' })).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Nom (obligatoire)'), { target: { value: 'Nom modifié' } })
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
   await screen.findByText('Entrepôt modifié.')
+  expect(screen.getByRole('dialog', { name: 'Détail de l’entrepôt' })).toBeInTheDocument()
   expect(puts[0].body).toEqual({ code: 'WH-1', name: 'Nom modifié' })
   expect(puts[0].init.credentials).toBe('include')
   expect(puts[0].init.headers).toMatchObject({ 'If-Match': tag1, 'X-CSRF-TOKEN': 'csrf-test' })
@@ -368,7 +374,7 @@ it('ne prétend pas au succès si le serveur refuse après le retrait du rôle A
   await screen.findByText('Entrepôt principal')
   fireEvent.click(screen.getByRole('button', { name: 'Modifier l’entrepôt' }))
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
-  await screen.findByRole('heading', { name: 'Organisation' })
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   expect(writes).toBe(1)
   expect(screen.queryByText('Entrepôt modifié.')).not.toBeInTheDocument()
 })

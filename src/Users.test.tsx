@@ -15,7 +15,6 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_name: string, callback: () => Promise<unknown>) => callback() } })
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() {
     this.setAttribute('open', '')
-    this.querySelector('input, button')?.focus()
   } })
   vi.stubGlobal('BroadcastChannel', undefined)
 })
@@ -23,8 +22,8 @@ beforeEach(() => {
 async function openUsers(fetcher: (url: string, init: RequestInit) => Promise<Response>) {
   vi.stubGlobal('fetch', vi.fn(fetcher))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
-  fireEvent.click(screen.getByRole('button', { name: 'Gérer les utilisateurs' }))
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  fireEvent.click(screen.getByRole('button', { name: 'Utilisateurs' }))
   await screen.findByRole('heading', { name: 'Utilisateurs' })
 }
 
@@ -35,18 +34,18 @@ function fetchDefault(url: string) {
 }
 
 function fillCreate() {
-  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Alice' } })
-  fireEvent.change(screen.getByLabelText('Nom', { exact: true }), { target: { value: 'Test' } })
-  fireEvent.change(screen.getByLabelText('Adresse e-mail'), { target: { value: 'alice@example.test' } })
-  fireEvent.change(screen.getByLabelText('Mot de passe initial'), { target: { value: 'test-password-2026' } })
-  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'test-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Prénom (obligatoire)'), { target: { value: 'Alice' } })
+  fireEvent.change(screen.getByLabelText('Nom (obligatoire)', { exact: true }), { target: { value: 'Test' } })
+  fireEvent.change(screen.getByLabelText('Adresse e-mail (obligatoire)'), { target: { value: 'alice@example.test' } })
+  fireEvent.change(screen.getByLabelText('Mot de passe initial (obligatoire)'), { target: { value: 'test-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe (obligatoire)'), { target: { value: 'test-password-2026' } })
 }
 
 it('réserve la navigation à Admin', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => json({ ...admin, role: 'User' })))
   render(<App />)
-  await screen.findByRole('heading', { name: 'Organisation' })
-  expect(screen.queryByRole('button', { name: 'Gérer les utilisateurs' })).not.toBeInTheDocument()
+  await screen.findByRole('heading', { name: 'Profil du laboratoire' })
+  expect(screen.queryByRole('button', { name: 'Utilisateurs' })).not.toBeInTheDocument()
 })
 
 it('affiche la liste, la pagination et transmet la recherche', async () => {
@@ -96,9 +95,12 @@ it('crée un compte avec cookies et CSRF, sans stockage ni journalisation du mot
   const opener = screen.getByRole('button', { name: 'Ajouter un utilisateur' })
   fireEvent.click(opener)
   const dialog = screen.getByRole('dialog', { name: 'Créer un utilisateur' })
-  expect(within(dialog).getByLabelText('Mot de passe initial')).toHaveAttribute('type', 'password')
+  expect(within(dialog).getByLabelText('Mot de passe initial (obligatoire)')).toHaveAttribute('type', 'password')
+  expect(within(dialog).getByLabelText('Prénom (obligatoire)')).toHaveFocus()
   fireEvent.click(within(dialog).getByRole('button', { name: 'Créer le compte' }))
-  expect(within(dialog).getByRole('alert')).toHaveTextContent('Prénom et nom')
+  expect(within(dialog).getByRole('alert')).toHaveTextContent('prénom est obligatoire')
+  expect(within(dialog).getByLabelText('Prénom (obligatoire)')).toHaveAttribute('aria-invalid', 'true')
+  expect(within(dialog).getByLabelText('Prénom (obligatoire)')).toHaveAttribute('aria-describedby', 'create-account-error')
   fillCreate()
   fireEvent.click(within(dialog).getByRole('button', { name: 'Créer le compte' }))
   await screen.findByText(/Compte créé/)
@@ -107,10 +109,11 @@ it('crée un compte avec cookies et CSRF, sans stockage ni journalisation du mot
   expect(sent?.init.headers).toMatchObject({ 'X-CSRF-TOKEN': 'csrf-test' })
   expect(storage).not.toHaveBeenCalled()
   expect(log).not.toHaveBeenCalled()
-  expect(screen.queryByLabelText('Mot de passe initial')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Mot de passe initial (obligatoire)')).not.toBeInTheDocument()
 })
 
 it('affiche le conflit de création sans répéter la mutation', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
   let writes = 0
   await openUsers(async (url, init) => {
     if (init.method === 'POST' && url.endsWith('/api/Users')) { writes++; return json({ code: 'email_already_exists' }, 409) }
@@ -123,7 +126,11 @@ it('affiche le conflit de création sans répéter la mutation', async () => {
   await screen.findByText('Cette adresse e-mail est déjà utilisée.')
   expect(writes).toBe(1)
   fireEvent.click(screen.getByRole('button', { name: 'Annuler' }))
-  expect(screen.queryByLabelText('Mot de passe initial')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Mot de passe initial (obligatoire)')).toBeInTheDocument()
+  confirm.mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Annuler' }))
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(screen.queryByLabelText('Mot de passe initial (obligatoire)')).not.toBeInTheDocument()
 })
 
 it.each([['last_active_admin', 'Au moins un administrateur actif'], ['no_valid_role', 'aucun rôle valide']])('affiche le refus %s', async (code, message) => {
@@ -190,8 +197,8 @@ it('réinitialise uniquement un autre compte et ne révèle pas le mot de passe'
   await screen.findByRole('heading', { name: 'Compte test' })
   expect(screen.queryByRole('button', { name: /Réinitialiser le mot de passe de Admin test/ })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /Réinitialiser le mot de passe de Compte test/ }))
-  fireEvent.change(screen.getByLabelText('Mot de passe temporaire'), { target: { value: 'temp-password-2026' } })
-  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'temp-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Mot de passe temporaire (obligatoire)'), { target: { value: 'temp-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe (obligatoire)'), { target: { value: 'temp-password-2026' } })
   fireEvent.click(screen.getByRole('button', { name: 'Confirmer la réinitialisation' }))
   await screen.findByText(/Mot de passe réinitialisé/)
   expect(reset?.body).toEqual({ temporary_password: 'temp-password-2026' })
@@ -239,8 +246,9 @@ it('déplace le focus dans la confirmation et le rend après fermeture clavier',
   opener.focus()
   await keyboard.keyboard('{Enter}')
   const dialog = screen.getByRole('dialog', { name: 'Confirmer la désactivation' })
-  expect(dialog.contains(document.activeElement)).toBe(true)
-  fireEvent(dialog, new Event('cancel', { cancelable: true }))
+  expect(within(dialog).getByRole('button', { name: 'Confirmer la désactivation' })).toHaveFocus()
+  await keyboard.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   await waitFor(() => expect(opener).toHaveFocus())
 })
 
@@ -255,8 +263,8 @@ it.each([
   })
   await screen.findByRole('heading', { name: 'Compte test' })
   fireEvent.click(screen.getByRole('button', { name: /Réinitialiser le mot de passe de Compte test/ }))
-  fireEvent.change(screen.getByLabelText('Mot de passe temporaire'), { target: { value: 'temp-password-2026' } })
-  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'temp-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Mot de passe temporaire (obligatoire)'), { target: { value: 'temp-password-2026' } })
+  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe (obligatoire)'), { target: { value: 'temp-password-2026' } })
   fireEvent.click(screen.getByRole('button', { name: 'Confirmer la réinitialisation' }))
   await screen.findByText(new RegExp(text))
   expect(writes).toBe(1)

@@ -7,10 +7,12 @@ type Props = {
   user: User
   onAuthFailure: (error: ApiError, allowRefresh?: boolean) => Promise<User | null>
   onBusyChange: (busy: boolean) => void
+  onPendingChangesChange: (pending: boolean) => void
   onSelfDeactivated: () => void
   onSelfDeactivationUncertain: () => void
 }
 type Action = { kind: 'create' } | { kind: 'status' | 'reset'; target: ManagedUser }
+type AccountField = 'first_name' | 'last_name' | 'email' | 'phone_number' | 'password' | 'confirmation'
 const pageSize = 10
 
 function errorText(error: unknown): string {
@@ -30,39 +32,56 @@ function errorText(error: unknown): string {
   return `La demande a été refusée ou le serveur est indisponible (${error.status}).`
 }
 
-function Modal({ title, children, busy, onClose }: { title: string; children: ReactNode; busy: boolean; onClose: () => void }) {
+function Modal({ title, children, busy, onClose, returnFocus }: {
+  title: string; children: ReactNode; busy: boolean; onClose: () => void; returnFocus: { current: HTMLElement | null }
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    const previous = document.activeElement
+    const returnTarget = returnFocus.current
     const dialog = ref.current
     dialog?.showModal()
+    const initialFocus = dialog?.querySelector<HTMLElement>('[autofocus]') ?? dialog?.querySelector<HTMLElement>('input, select, button')
+    initialFocus?.focus()
     return () => {
-      if (previous instanceof HTMLElement && previous.isConnected && !previous.matches(':disabled')) previous.focus()
-      else document.getElementById('users-title')?.focus()
+      window.setTimeout(() => {
+        if (returnTarget?.isConnected && !returnTarget.matches(':disabled')) returnTarget.focus()
+        else document.getElementById('users-title')?.focus()
+      }, 0)
     }
-  }, [])
-  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
+  }, [returnFocus])
+  return <dialog ref={ref} aria-labelledby="dialog-title"
+    onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (!busy) onClose()
+      }
+    }}
+    onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
     <h2 id="dialog-title">{title}</h2>{children}
   </dialog>
 }
 
-function PasswordFields({ password, setPassword, confirmation, setConfirmation, busy, label }: {
+function PasswordFields({ password, setPassword, confirmation, setConfirmation, busy, label, validationField, errorId }: {
   password: string; setPassword: (value: string) => void; confirmation: string
   setConfirmation: (value: string) => void; busy: boolean; label: string
+  validationField?: AccountField; errorId: string
 }) {
   const [visible, setVisible] = useState(false)
   return <>
-    <label htmlFor="account-password">{label}</label>
-    <input id="account-password" type={visible ? 'text' : 'password'} autoComplete="new-password" value={password} disabled={busy} onChange={e => setPassword(e.target.value)} />
+    <label htmlFor="account-password">{label} (obligatoire)</label>
+    <input id="account-password" type={visible ? 'text' : 'password'} autoComplete="new-password" value={password} disabled={busy} onChange={e => setPassword(e.target.value)} required
+      aria-invalid={validationField === 'password' || undefined} aria-describedby={`account-password-help${validationField === 'password' ? ` ${errorId}` : ''}`} />
     <button className="quiet password-toggle" type="button" disabled={busy} aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? 'Masquer les mots de passe' : 'Afficher les mots de passe'}</button>
-    <label htmlFor="account-confirmation">Confirmer le mot de passe</label>
-    <input id="account-confirmation" type={visible ? 'text' : 'password'} autoComplete="new-password" value={confirmation} disabled={busy} onChange={e => setConfirmation(e.target.value)} />
-    <p className="field-help">Au moins 8 caractères, pas uniquement des espaces, et au plus 72 octets UTF-8.</p>
+    <label htmlFor="account-confirmation">Confirmer le mot de passe (obligatoire)</label>
+    <input id="account-confirmation" type={visible ? 'text' : 'password'} autoComplete="new-password" value={confirmation} disabled={busy} onChange={e => setConfirmation(e.target.value)} required
+      aria-invalid={validationField === 'confirmation' || undefined} aria-describedby={`account-password-help${validationField === 'confirmation' ? ` ${errorId}` : ''}`} />
+    <p id="account-password-help" className="field-help">Au moins 8 caractères, pas uniquement des espaces, et au plus 72 octets UTF-8.</p>
   </>
 }
 
-function CreateForm({ busy, error, onSubmit, onClose }: {
+function CreateForm({ busy, error, onSubmit, onClose, onDirtyChange }: {
   busy: boolean; error: string; onSubmit: (account: CreateAccount) => void; onClose: () => void
+  onDirtyChange: (dirty: boolean) => void
 }) {
   const [first, setFirst] = useState('')
   const [last, setLast] = useState('')
@@ -71,53 +90,65 @@ function CreateForm({ busy, error, onSubmit, onClose }: {
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [role, setRole] = useState<'Admin' | 'User'>('User')
-  const [validation, setValidation] = useState('')
+  const [validation, setValidation] = useState<{ field: AccountField; message: string } | null>(null)
+  useEffect(() => {
+    onDirtyChange(Boolean(first || last || email || phone || password || confirmation || role !== 'User'))
+    return () => onDirtyChange(false)
+  }, [confirmation, email, first, last, onDirtyChange, password, phone, role])
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!first.trim() || first.length > 100 || !last.trim() || last.length > 100) { setValidation('Prénom et nom sont obligatoires et limités à 100 caractères.'); return }
-    if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.length > 255) { setValidation('Saisissez une adresse e-mail valide, sans espaces périphériques (255 caractères maximum).'); return }
-    if (phone && (!phone.trim() || phone.length > 20)) { setValidation('Le téléphone facultatif doit être non vide et limité à 20 caractères.'); return }
-    if (!passwordValid(password)) { setValidation('Le mot de passe initial ne respecte pas la politique indiquée.'); return }
-    if (password !== confirmation) { setValidation('La confirmation du mot de passe ne correspond pas.'); return }
-    setValidation('')
+    if (!first.trim() || first.length > 100) { setValidation({ field: 'first_name', message: 'Le prénom est obligatoire et limité à 100 caractères.' }); return }
+    if (!last.trim() || last.length > 100) { setValidation({ field: 'last_name', message: 'Le nom est obligatoire et limité à 100 caractères.' }); return }
+    if (!/^[^@\s]+@[^@\s]+$/.test(email) || email.length > 255) { setValidation({ field: 'email', message: 'Saisissez une adresse e-mail valide, sans espaces périphériques (255 caractères maximum).' }); return }
+    if (phone && (!phone.trim() || phone.length > 20)) { setValidation({ field: 'phone_number', message: 'Le téléphone facultatif doit être non vide et limité à 20 caractères.' }); return }
+    if (!passwordValid(password)) { setValidation({ field: 'password', message: 'Le mot de passe initial ne respecte pas la politique indiquée.' }); return }
+    if (password !== confirmation) { setValidation({ field: 'confirmation', message: 'La confirmation du mot de passe ne correspond pas.' }); return }
+    setValidation(null)
     onSubmit({ first_name: first, last_name: last, email, phone_number: phone || null, password, role })
   }
   return <form onSubmit={submit} noValidate>
-    {(validation || error) && <p className="error" role="alert">{validation || error}</p>}
-    <label htmlFor="first-name">Prénom</label><input id="first-name" value={first} maxLength={100} disabled={busy} onChange={e => setFirst(e.target.value)} required />
-    <label htmlFor="last-name">Nom</label><input id="last-name" value={last} maxLength={100} disabled={busy} onChange={e => setLast(e.target.value)} required />
-    <label htmlFor="account-email">Adresse e-mail</label><input id="account-email" type="email" autoComplete="off" value={email} maxLength={255} disabled={busy} onChange={e => setEmail(e.target.value)} required />
-    <label htmlFor="phone">Téléphone (facultatif)</label><input id="phone" type="tel" value={phone} maxLength={20} disabled={busy} onChange={e => setPhone(e.target.value)} />
-    <label htmlFor="account-role">Rôle initial</label><select id="account-role" value={role} disabled={busy} onChange={e => setRole(e.target.value === 'Admin' ? 'Admin' : 'User')}><option value="User">Utilisateur</option><option value="Admin">Administrateur</option></select>
-    <PasswordFields password={password} setPassword={setPassword} confirmation={confirmation} setConfirmation={setConfirmation} busy={busy} label="Mot de passe initial" />
+    {(validation || error) && <p className="error" id="create-account-error" role="alert">{validation?.message || error}</p>}
+    <label htmlFor="first-name">Prénom (obligatoire)</label><input id="first-name" value={first} maxLength={100} disabled={busy} onChange={e => setFirst(e.target.value)} required aria-invalid={validation?.field === 'first_name' || undefined} aria-describedby={validation?.field === 'first_name' ? 'create-account-error' : undefined} />
+    <label htmlFor="last-name">Nom (obligatoire)</label><input id="last-name" value={last} maxLength={100} disabled={busy} onChange={e => setLast(e.target.value)} required aria-invalid={validation?.field === 'last_name' || undefined} aria-describedby={validation?.field === 'last_name' ? 'create-account-error' : undefined} />
+    <label htmlFor="account-email">Adresse e-mail (obligatoire)</label><input id="account-email" type="email" autoComplete="off" value={email} maxLength={255} disabled={busy} onChange={e => setEmail(e.target.value)} required aria-invalid={validation?.field === 'email' || undefined} aria-describedby={validation?.field === 'email' ? 'create-account-error' : undefined} />
+    <label htmlFor="phone">Téléphone (facultatif)</label><input id="phone" type="tel" value={phone} maxLength={20} disabled={busy} onChange={e => setPhone(e.target.value)} aria-invalid={validation?.field === 'phone_number' || undefined} aria-describedby={validation?.field === 'phone_number' ? 'create-account-error' : undefined} />
+    <label htmlFor="account-role">Rôle initial (obligatoire)</label><select id="account-role" value={role} disabled={busy} onChange={e => setRole(e.target.value === 'Admin' ? 'Admin' : 'User')}><option value="User">Utilisateur</option><option value="Admin">Administrateur</option></select>
+    <PasswordFields password={password} setPassword={setPassword} confirmation={confirmation} setConfirmation={setConfirmation} busy={busy} label="Mot de passe initial" validationField={validation?.field} errorId="create-account-error" />
     <p>Transmettez le mot de passe initial à l’utilisateur par un canal sécurisé distinct.</p>
     <div className="actions"><button disabled={busy}>{busy ? 'Création en cours…' : 'Créer le compte'}</button><button type="button" className="quiet" disabled={busy} onClick={onClose}>Annuler</button></div>
   </form>
 }
 
-function ResetForm({ target, busy, error, onSubmit, onClose }: {
+function ResetForm({ target, busy, error, onSubmit, onClose, onDirtyChange }: {
   target: ManagedUser; busy: boolean; error: string; onSubmit: (password: string) => void; onClose: () => void
+  onDirtyChange: (dirty: boolean) => void
 }) {
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
-  const [validation, setValidation] = useState('')
+  const [validation, setValidation] = useState<{ field: AccountField; message: string } | null>(null)
+  useEffect(() => {
+    onDirtyChange(Boolean(password || confirmation))
+    return () => onDirtyChange(false)
+  }, [confirmation, onDirtyChange, password])
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!passwordValid(password)) { setValidation('Le mot de passe temporaire ne respecte pas la politique indiquée.'); return }
-    if (password !== confirmation) { setValidation('La confirmation du mot de passe ne correspond pas.'); return }
-    setValidation('')
+    if (!passwordValid(password)) { setValidation({ field: 'password', message: 'Le mot de passe temporaire ne respecte pas la politique indiquée.' }); return }
+    if (password !== confirmation) { setValidation({ field: 'confirmation', message: 'La confirmation du mot de passe ne correspond pas.' }); return }
+    setValidation(null)
     onSubmit(password)
   }
   return <form onSubmit={submit} noValidate>
-    {(validation || error) && <p className="error" role="alert">{validation || error}</p>}
+    {(validation || error) && <p className="error" id="reset-password-error" role="alert">{validation?.message || error}</p>}
     <p>Les sessions de {target.full_name} seront révoquées. Ce compte devra changer le mot de passe temporaire à sa prochaine connexion. Un compte inactif reste inactif.</p>
     <p>Transmettez le mot de passe par un canal sécurisé distinct.</p>
-    <PasswordFields password={password} setPassword={setPassword} confirmation={confirmation} setConfirmation={setConfirmation} busy={busy} label="Mot de passe temporaire" />
-    <div className="actions"><button disabled={busy}>{busy ? 'Réinitialisation en cours…' : 'Confirmer la réinitialisation'}</button><button type="button" className="quiet" disabled={busy} onClick={onClose}>Annuler</button></div>
+    <PasswordFields password={password} setPassword={setPassword} confirmation={confirmation} setConfirmation={setConfirmation} busy={busy} label="Mot de passe temporaire" validationField={validation?.field} errorId="reset-password-error" />
+    <div className="actions"><button className="danger" disabled={busy}>{busy ? 'Réinitialisation en cours…' : 'Confirmer la réinitialisation'}</button><button type="button" className="quiet" disabled={busy} onClick={onClose}>Annuler</button></div>
   </form>
 }
 
-export default function Users({ user, onAuthFailure, onBusyChange, onSelfDeactivated, onSelfDeactivationUncertain }: Props) {
+export default function Users({ user, onAuthFailure, onBusyChange, onPendingChangesChange, onSelfDeactivated, onSelfDeactivationUncertain }: Props) {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<UsersPage | null>(null)
@@ -126,12 +157,19 @@ export default function Users({ user, onAuthFailure, onBusyChange, onSelfDeactiv
   const [notice, setNotice] = useState('')
   const [actionError, setActionError] = useState('')
   const [action, setAction] = useState<Action | null>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [uncertain, setUncertain] = useState(false)
+  const [actionDraftPending, setActionDraftPending] = useState(false)
   const [reload, setReload] = useState(0)
   const sequence = useRef(0)
   const busyRef = useRef(false)
   const mounted = useRef(true)
+
+  useEffect(() => {
+    onPendingChangesChange(uncertain || actionDraftPending)
+    return () => onPendingChangesChange(false)
+  }, [actionDraftPending, onPendingChangesChange, uncertain])
 
   useEffect(() => {
     mounted.current = true
@@ -175,7 +213,13 @@ export default function Users({ user, onAuthFailure, onBusyChange, onSelfDeactiv
   function changePage(value: number) {
     sequence.current++; setResult(null); setLoading(true); setPage(value)
   }
-  function close() { if (!busyRef.current) { setAction(null); setActionError('') } }
+  function close() {
+    if (busyRef.current) return
+    if (actionDraftPending && !window.confirm('Abandonner les données non enregistrées de ce formulaire ?')) return
+    setAction(null)
+    setActionError('')
+    setActionDraftPending(false)
+  }
 
   async function submit(path: string, body?: CreateAccount | { temporary_password: string }, selfDeactivation = false) {
     if (busyRef.current || uncertain || user.role !== 'Admin') return
@@ -203,20 +247,20 @@ export default function Users({ user, onAuthFailure, onBusyChange, onSelfDeactiv
     <p>Gestion des comptes du laboratoire.</p>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
-    <div className="users-toolbar"><div><label htmlFor="user-search">Rechercher par nom ou e-mail</label><input id="user-search" value={search} maxLength={100} disabled={busy} onChange={e => changeSearch(e.target.value)} /></div><button disabled={busy || uncertain || loading} onClick={() => { setActionError(''); setAction({ kind: 'create' }) }}>Ajouter un utilisateur</button><button className="quiet" disabled={busy || loading} onClick={refresh}>Actualiser la liste</button></div>
+    <div className="users-toolbar"><div><label htmlFor="user-search">Rechercher par nom ou e-mail</label><input id="user-search" value={search} maxLength={100} disabled={busy} onChange={e => changeSearch(e.target.value)} /></div><button disabled={busy || uncertain || loading} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'create' }) }}>Ajouter un utilisateur</button><button className="quiet" disabled={busy || loading} onClick={refresh}>Actualiser la liste</button></div>
     {uncertain && <div className="recovery"><p>Vérifiez la liste avant de reprendre les modifications.</p><button className="quiet" disabled={loading || busy} onClick={refresh}>Vérifier la liste</button></div>}
     {loading && <p role="status">Chargement des utilisateurs…</p>}
     {!loading && !result && <button className="quiet" onClick={refresh}>Réessayer</button>}
     {result && <>{result.items.length === 0 ? <p>Aucun utilisateur trouvé.</p> : <div className="users-list">{result.items.map(account => <article className="panel user-card" key={account.user_id}>
       <div><h2>{account.full_name}</h2><p>{account.email}</p><p>Rôle(s) : {account.roles.length ? account.roles.join(', ') : 'Aucun'} · {account.is_active ? 'Actif' : 'Inactif'}</p></div>
-      <div className="actions"><button className="quiet" disabled={busy || uncertain} onClick={() => { setActionError(''); setAction({ kind: 'status', target: account }) }}>{account.is_active ? 'Désactiver' : 'Activer'} <span className="visually-hidden">{account.full_name}</span></button>
-        {account.user_id !== user.id && <button className="quiet" disabled={busy || uncertain} onClick={() => { setActionError(''); setAction({ kind: 'reset', target: account }) }}>Réinitialiser le mot de passe <span className="visually-hidden">de {account.full_name}</span></button>}</div>
+      <div className="actions"><button className={account.is_active ? 'danger' : 'quiet'} disabled={busy || uncertain} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'status', target: account }) }}>{account.is_active ? 'Désactiver' : 'Activer'} <span className="visually-hidden">{account.full_name}</span></button>
+      {account.user_id !== user.id && <button className="danger" disabled={busy || uncertain} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'reset', target: account }) }}>Réinitialiser le mot de passe <span className="visually-hidden">de {account.full_name}</span></button>}</div>
     </article>)}</div>}
       <div className="pagination"><button className="quiet" disabled={busy || page <= 1} onClick={() => changePage(page - 1)}>Précédent</button><span>Page {result.page_number} · {result.total_count} résultat(s)</span><button className="quiet" disabled={busy || page * pageSize >= result.total_count} onClick={() => changePage(page + 1)}>Suivant</button></div></>}
-    {action && <Modal title={action.kind === 'create' ? 'Créer un utilisateur' : action.kind === 'reset' ? 'Réinitialiser le mot de passe' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'} busy={busy} onClose={close}>
-      {action.kind === 'create' ? <CreateForm busy={busy} error={actionError} onClose={close} onSubmit={account => void submit('', account)} /> :
-        action.kind === 'reset' ? <ResetForm target={action.target} busy={busy} error={actionError} onClose={close} onSubmit={password => { if (action.target.user_id !== user.id) void submit(`${encodeURIComponent(action.target.user_id)}/reset-password`, { temporary_password: password }) }} /> :
-          <div>{actionError && <p className="error" role="alert">{actionError}</p>}<p>{action.target.is_active ? `Désactiver ${action.target.full_name} ? Ses sessions seront immédiatement révoquées.` : `Réactiver ${action.target.full_name} ? Ses anciennes sessions restent révoquées.`}</p><div className="actions"><button disabled={busy} onClick={() => void submit(`${encodeURIComponent(action.target.user_id)}/${action.target.is_active ? 'deactivate' : 'activate'}`, undefined, action.target.is_active && action.target.user_id === user.id)}>{busy ? 'En cours…' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'}</button><button className="quiet" disabled={busy} onClick={close}>Annuler</button></div></div>}
+    {action && <Modal title={action.kind === 'create' ? 'Créer un utilisateur' : action.kind === 'reset' ? 'Réinitialiser le mot de passe' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'} busy={busy} onClose={close} returnFocus={returnFocus}>
+      {action.kind === 'create' ? <CreateForm busy={busy} error={actionError} onClose={close} onDirtyChange={setActionDraftPending} onSubmit={account => void submit('', account)} /> :
+        action.kind === 'reset' ? <ResetForm target={action.target} busy={busy} error={actionError} onClose={close} onDirtyChange={setActionDraftPending} onSubmit={password => { if (action.target.user_id !== user.id) void submit(`${encodeURIComponent(action.target.user_id)}/reset-password`, { temporary_password: password }) }} /> :
+          <div>{actionError && <p className="error" role="alert">{actionError}</p>}<p>{action.target.is_active ? `Désactiver ${action.target.full_name} ? Ses sessions seront immédiatement révoquées.` : `Réactiver ${action.target.full_name} ? Ses anciennes sessions restent révoquées.`}</p><div className="actions"><button className={action.target.is_active ? 'danger' : ''} disabled={busy} onClick={() => void submit(`${encodeURIComponent(action.target.user_id)}/${action.target.is_active ? 'deactivate' : 'activate'}`, undefined, action.target.is_active && action.target.user_id === user.id)}>{busy ? 'En cours…' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'}</button><button className="quiet" disabled={busy} onClick={close}>Annuler</button></div></div>}
     </Modal>}
   </section>
 }
