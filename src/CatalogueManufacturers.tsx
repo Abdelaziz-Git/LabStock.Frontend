@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, MouseEvent } from 'react'
 import {
   ApiError,
   createManufacturer,
@@ -7,6 +7,7 @@ import {
   listManufacturers,
   updateManufacturer,
 } from './api'
+import ActionDialog from './ActionDialog'
 import type { Manufacturer, ManufacturerFields, ManufacturerReference, ManufacturerVersion, User } from './api'
 
 type Props = {
@@ -81,6 +82,7 @@ export default function CatalogueManufacturers({
   const sequence = useRef(0)
   const detailSequence = useRef(0)
   const heading = useRef<HTMLHeadingElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const isAdmin = user.role === 'Admin'
 
   useEffect(() => {
@@ -101,10 +103,6 @@ export default function CatalogueManufacturers({
   useEffect(() => {
     onPendingChangesChange(Boolean(fields && dirty))
   }, [fields, dirty, onPendingChangesChange])
-
-  useEffect(() => {
-    heading.current?.focus()
-  }, [detail?.manufacturer.manufacturer_id, editorId])
 
   const loadDetail = async (id: string) => {
     const requestId = ++detailSequence.current
@@ -131,7 +129,10 @@ export default function CatalogueManufacturers({
     }
   }
 
-  const openNew = () => {
+  const openNew = (event: MouseEvent<HTMLButtonElement>) => {
+    returnFocus.current = event.currentTarget
+    detailSequence.current++
+    setLoadingDetail(false)
     setDetail(null)
     setEditorId('new')
     setFields({ ...blankFields })
@@ -148,6 +149,8 @@ export default function CatalogueManufacturers({
 
   const openEdit = () => {
     if (!detail) return
+    detailSequence.current++
+    setLoadingDetail(false)
     setEditorId(detail.manufacturer.manufacturer_id)
     setFields(fieldsFromManufacturer(detail.manufacturer))
     setEtag(detail.etag)
@@ -179,6 +182,13 @@ export default function CatalogueManufacturers({
     setConflictLocked(false)
     setManualRetryAllowed(false)
     if (detail) void loadDetail(detail.manufacturer.manufacturer_id)
+  }
+
+  const closeDetail = () => {
+    detailSequence.current++
+    setDetail(null)
+    setLoadingDetail(false)
+    setFormError('')
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -284,21 +294,47 @@ export default function CatalogueManufacturers({
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div>
         <p className="text-xs font-bold uppercase tracking-[.12em] text-blue-700">Catalogue</p>
-        <h1 ref={heading} tabIndex={-1} className="mt-1 text-3xl font-bold text-slate-900">
-          {editorId ? editorId === 'new' ? 'Créer un fabricant' : 'Modifier le fabricant' : detailItem ? detailItem.name : 'Fabricants'}
-        </h1>
+        <h1 ref={heading} tabIndex={-1} className="mt-1 text-3xl font-bold text-slate-900">Fabricants</h1>
         <p className="mt-2 max-w-3xl text-sm text-slate-600">
           {editorId ? 'Le nom n’est pas unique ; vérifiez la liste avant de créer une entrée.' : detailItem ? 'Détail du référentiel fabricant.' : 'Consultez et recherchez les fabricants du catalogue.'}
         </p>
       </div>
-      {!detail && !editorId && isAdmin && <button type="button" className="shrink-0 rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800" onClick={openNew}>Créer un fabricant</button>}
+      {isAdmin && <button type="button" className="shrink-0 rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800" onClick={openNew}>Créer un fabricant</button>}
     </header>
     {notice && <p role="status" className="rounded-lg border border-green-300 bg-green-50 p-3 text-green-900">{notice}</p>}
     {listError && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">
       <p>{listError}</p><button type="button" className="mt-2 rounded-lg bg-blue-700 px-3 py-2 text-white" onClick={() => setReload(value => value + 1)}>Réessayer le chargement</button>
     </div>}
 
-    {editorId && fields ? <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm sm:p-6">
+    <>
+      <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm">
+        <label htmlFor="manufacturers-search" className="mb-1 block text-sm font-semibold text-slate-700">Rechercher un fabricant</label>
+        <input id="manufacturers-search" type="search" maxLength={200} value={search} onChange={event => setSearch(event.target.value)} placeholder="Nom, pays ou site web" />
+      </div>
+      {loadingDetail && !detail && !editorId && <p role="status" className="rounded-lg bg-white p-3 text-slate-700">Chargement du détail du fabricant…</p>}
+      {formError && !detail && !editorId && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{formError}</p>}
+      {items === null && !listError && <p role="status" className="rounded-lg bg-white p-4 text-slate-700">Chargement des fabricants…</p>}
+      {items !== null && filtered.length === 0 && <div className="rounded-xl border border-slate-300 bg-white p-8 text-center">
+        <h2 className="text-lg font-bold text-slate-800">{search.trim() ? 'Aucun résultat' : 'Aucun fabricant'}</h2>
+        <p className="mt-2 text-sm text-slate-600">{search.trim() ? 'Modifiez votre recherche.' : 'Le référentiel est vide. Un produit peut être enregistré sans fabricant.'}</p>
+      </div>}
+      {filtered.length > 0 && <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm" role="region" aria-label="Liste des fabricants, défilement horizontal disponible" tabIndex={0}>
+        <table className="min-w-[620px] w-full border-collapse text-left text-sm">
+          <thead className="bg-slate-100 text-slate-700"><tr><th scope="col" className="px-4 py-3">Fabricant</th><th scope="col" className="px-4 py-3">Pays</th><th scope="col" className="px-4 py-3">État</th><th scope="col" className="px-4 py-3">Action</th></tr></thead>
+          <tbody className="divide-y divide-slate-200">{filtered.map(item => <tr key={item.manufacturer_id} className="hover:bg-blue-50">
+            <td className="px-4 py-3"><span className="font-semibold text-slate-900">{item.name}</span>{item.website && <span className="block break-all text-xs text-slate-600">{item.website}</span>}</td>
+            <td className="whitespace-nowrap px-4 py-3">{item.country_code ?? '—'}</td>
+            <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.is_active ? 'bg-green-100 text-green-900' : 'bg-slate-200 text-slate-700'}`}>{item.is_active ? 'Actif' : 'Inactif'}</span></td>
+            <td className="px-4 py-3"><button type="button" className="catalogue-action-button rounded-md border border-blue-700 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50" onClick={event => {
+              returnFocus.current = event.currentTarget
+              void loadDetail(item.manufacturer_id)
+            }}>Consulter</button></td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {(editorId && fields || detailItem) && <ActionDialog title={editorId ? editorId === 'new' ? 'Créer un fabricant' : 'Modifier le fabricant' : detailItem!.name} busy={busy} onClose={editorId ? cancelEditor : closeDetail} returnFocus={returnFocus}>
+        <div className="max-h-[calc(100dvh-8rem)] overflow-y-auto pr-1">
+          {editorId && fields ? <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm sm:p-6">
       <form className="max-w-3xl space-y-5" onSubmit={submit} noValidate>
         <div>
           <label htmlFor="manufacturer-name" className="mb-1 block text-sm font-semibold text-slate-700">Nom du fabricant (obligatoire)</label>
@@ -343,7 +379,7 @@ export default function CatalogueManufacturers({
       </form>
     </div> : detailItem ? <div className="space-y-4">
       <div className="flex flex-wrap gap-3">
-        <button type="button" className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100" onClick={() => { setDetail(null); setFormError('') }}>Retour à la liste</button>
+        <button type="button" className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100" onClick={closeDetail}>Retour à la liste</button>
         {isAdmin && <button type="button" className="rounded-lg bg-blue-700 px-3 py-2 font-semibold text-white hover:bg-blue-800" onClick={openEdit}>Modifier la fiche</button>}
       </div>
       {loadingDetail && <p role="status">Relecture de la fiche fabricant…</p>}
@@ -358,28 +394,10 @@ export default function CatalogueManufacturers({
         <Detail label="Modifié le (UTC)" value={detailItem.updated_at_utc} />
         <Detail label="Modifié par" value={detailItem.updated_by_user_id} />
       </article>
-    </div> : <>
-      <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm">
-        <label htmlFor="manufacturers-search" className="mb-1 block text-sm font-semibold text-slate-700">Rechercher un fabricant</label>
-        <input id="manufacturers-search" type="search" maxLength={200} value={search} onChange={event => setSearch(event.target.value)} placeholder="Nom, pays ou site web" />
-      </div>
-      {items === null && !listError && <p role="status" className="rounded-lg bg-white p-4 text-slate-700">Chargement des fabricants…</p>}
-      {items !== null && filtered.length === 0 && <div className="rounded-xl border border-slate-300 bg-white p-8 text-center">
-        <h2 className="text-lg font-bold text-slate-800">{search.trim() ? 'Aucun résultat' : 'Aucun fabricant'}</h2>
-        <p className="mt-2 text-sm text-slate-600">{search.trim() ? 'Modifiez votre recherche.' : 'Le référentiel est vide. Un produit peut être enregistré sans fabricant.'}</p>
-      </div>}
-      {filtered.length > 0 && <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm" role="region" aria-label="Liste des fabricants, défilement horizontal disponible" tabIndex={0}>
-        <table className="min-w-[620px] w-full border-collapse text-left text-sm">
-          <thead className="bg-slate-100 text-slate-700"><tr><th scope="col" className="px-4 py-3">Fabricant</th><th scope="col" className="px-4 py-3">Pays</th><th scope="col" className="px-4 py-3">État</th><th scope="col" className="px-4 py-3">Action</th></tr></thead>
-          <tbody className="divide-y divide-slate-200">{filtered.map(item => <tr key={item.manufacturer_id} className="hover:bg-blue-50">
-            <td className="px-4 py-3"><span className="font-semibold text-slate-900">{item.name}</span>{item.website && <span className="block break-all text-xs text-slate-600">{item.website}</span>}</td>
-            <td className="whitespace-nowrap px-4 py-3">{item.country_code ?? '—'}</td>
-            <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.is_active ? 'bg-green-100 text-green-900' : 'bg-slate-200 text-slate-700'}`}>{item.is_active ? 'Actif' : 'Inactif'}</span></td>
-            <td className="px-4 py-3"><button type="button" className="rounded-md border border-blue-700 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50" onClick={() => void loadDetail(item.manufacturer_id)}>Consulter</button></td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-    </>}
+    </div> : null}
+        </div>
+      </ActionDialog>}
+    </>
   </section>
 }
 

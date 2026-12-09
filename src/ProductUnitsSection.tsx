@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import ActionDialog from './ActionDialog'
+import { formatDecimal as formatFactor, isDecimalRounded as factorIsRounded } from './formatDecimal'
 import {
   ApiError,
   createProductPackaging,
@@ -68,6 +70,26 @@ function blankPackaging(): PackagingDraft {
   }
 }
 
+function FactorDisplay({ value }: { value: string }) {
+  const rounded = factorIsRounded(value)
+  return <span title={rounded ? `Valeur exacte : ${value}` : undefined}>{rounded ? '≈ ' : ''}{formatFactor(value)}</span>
+}
+
+function sameConversionDraft(left: ConversionDraft, right: ConversionDraft): boolean {
+  return left.unit_of_measure_id === right.unit_of_measure_id &&
+    left.base_units_per_unit === right.base_units_per_unit &&
+    left.is_active === right.is_active
+}
+
+function samePackagingDraft(left: PackagingDraft, right: PackagingDraft): boolean {
+  return left.product_unit_conversion_id === right.product_unit_conversion_id &&
+    left.package_code === right.package_code &&
+    left.name === right.name &&
+    left.barcode === right.barcode &&
+    left.is_preferred_purchase_package === right.is_preferred_purchase_package &&
+    left.is_active === right.is_active
+}
+
 export default function ProductUnitsSection({
   product, units, userId, isAdmin, onAuthFailure, onPendingChangesChange,
 }: Props) {
@@ -77,6 +99,7 @@ export default function ProductUnitsSection({
   const [loadResult, setLoadResult] = useState<{ key: string, error: string } | null>(null)
   const [conversionEditor, setConversionEditor] = useState<string | 'new' | null>(null)
   const [conversionDraft, setConversionDraft] = useState<ConversionDraft | null>(null)
+  const [focusedFactor, setFocusedFactor] = useState<string | null>(null)
   const [packagingEditor, setPackagingEditor] = useState<string | 'new' | null>(null)
   const [packagingDraft, setPackagingDraft] = useState<PackagingDraft | null>(null)
   const [errorText, setErrorText] = useState('')
@@ -85,14 +108,40 @@ export default function ProductUnitsSection({
   const [uncertain, setUncertain] = useState(false)
   const [verifiedAfterUncertain, setVerifiedAfterUncertain] = useState(false)
   const requestId = useRef(0)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const loadKey = `${product.product_id}:${reload}`
   const loading = loadResult?.key !== loadKey
   const loadError = loadResult?.key === loadKey ? loadResult.error : ''
-  const hasDraft = conversionEditor !== null || packagingEditor !== null
+  const conversionBaseline = conversionEditor === 'new'
+    ? blankConversion()
+    : conversions?.find(item => item.product_unit_conversion_id === conversionEditor)
+  const conversionChanged = Boolean(conversionDraft && conversionEditor !== null &&
+    (conversionEditor === 'new'
+      ? !sameConversionDraft(conversionDraft, blankConversion())
+      : !conversionBaseline || !sameConversionDraft(conversionDraft, {
+        unit_of_measure_id: conversionBaseline.unit_of_measure_id,
+        base_units_per_unit: conversionBaseline.base_units_per_unit,
+        is_active: conversionBaseline.is_active,
+      })))
+  const packagingBaseline = packagingEditor === 'new'
+    ? blankPackaging()
+    : packagings?.find(item => item.product_packaging_id === packagingEditor)
+  const packagingChanged = Boolean(packagingDraft && packagingEditor !== null &&
+    (packagingEditor === 'new'
+      ? !samePackagingDraft(packagingDraft, blankPackaging())
+      : !packagingBaseline || !samePackagingDraft(packagingDraft, {
+        product_unit_conversion_id: packagingBaseline.product_unit_conversion_id,
+        package_code: packagingBaseline.package_code,
+        name: packagingBaseline.name,
+        barcode: packagingBaseline.barcode,
+        is_preferred_purchase_package: packagingBaseline.is_preferred_purchase_package,
+        is_active: packagingBaseline.is_active,
+      })))
+  const hasUnsavedChanges = conversionChanged || packagingChanged
 
   useEffect(() => {
-    onPendingChangesChange(hasDraft || uncertain)
-  }, [hasDraft, uncertain, onPendingChangesChange])
+    onPendingChangesChange(hasUnsavedChanges || uncertain)
+  }, [hasUnsavedChanges, uncertain, onPendingChangesChange])
 
   useEffect(() => () => onPendingChangesChange(false), [onPendingChangesChange])
 
@@ -124,6 +173,7 @@ export default function ProductUnitsSection({
 
   const openNewConversion = () => {
     clearFeedback()
+    setFocusedFactor(null)
     setPackagingEditor(null)
     setPackagingDraft(null)
     setConversionEditor('new')
@@ -132,6 +182,7 @@ export default function ProductUnitsSection({
 
   const openEditConversion = (item: ProductUnitConversion) => {
     clearFeedback()
+    setFocusedFactor(null)
     setPackagingEditor(null)
     setPackagingDraft(null)
     setConversionEditor(item.product_unit_conversion_id)
@@ -166,7 +217,7 @@ export default function ProductUnitsSection({
   }
 
   const cancelEditor = () => {
-    if (hasDraft && !window.confirm('Abandonner ce formulaire Catalogue ?')) return
+    if ((hasUnsavedChanges || uncertain) && !window.confirm('Abandonner ce formulaire Catalogue ?')) return
     setConversionEditor(null)
     setConversionDraft(null)
     setPackagingEditor(null)
@@ -336,19 +387,7 @@ export default function ProductUnitsSection({
   const fieldClass = (invalid: boolean) =>
     `w-full rounded-lg border ${invalid ? 'border-red-700' : 'border-slate-500'} bg-white px-3 py-2`
 
-  return <section aria-labelledby="product-units-heading" className="space-y-4 rounded-xl border border-slate-300 bg-slate-50 p-4 sm:p-6">
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 id="product-units-heading" className="text-xl font-bold text-slate-900">Unités alternatives et conditionnements</h2>
-        <p className="mt-1 text-sm text-slate-700">Unité de base : <strong>{baseUnitLabel}</strong>. Aucune conversion implicite n’est créée pour cette unité.</p>
-        <p className="mt-1 text-sm text-slate-700">Une unité alternative est convertie avec « unités de base par unité alternative ». Sens inverse : quantité de base ÷ facteur = quantité alternative.</p>
-      </div>
-      {isAdmin && <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy || uncertain} className="rounded-lg bg-blue-700 px-3 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50" onClick={openNewConversion}>Ajouter une unité alternative</button>
-        <button type="button" disabled={busy || uncertain || activeConversions.length === 0} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={openNewPackaging}>Ajouter un conditionnement</button>
-      </div>}
-    </div>
-
+  const feedback = <>
     {loading && <p role="status" className="rounded-lg bg-white p-3 text-slate-700">Chargement des conversions et conditionnements…</p>}
     {loadError && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">
       <p>{loadError}</p><button type="button" className="mt-2 rounded-lg bg-blue-700 px-3 py-2 text-white" onClick={() => setReload(value => value + 1)}>Relire les données Catalogue</button>
@@ -361,6 +400,29 @@ export default function ProductUnitsSection({
         {verifiedAfterUncertain && <button type="button" className="rounded-lg border border-amber-800 bg-white px-3 py-2 font-semibold text-amber-950" onClick={allowManualRetry}>J’ai vérifié, autoriser une tentative manuelle</button>}
       </div>
     </div>}
+  </>
+
+  const editorOpen = conversionEditor !== null || packagingEditor !== null
+  const editorTitle = conversionEditor !== null
+    ? conversionEditor === 'new' ? 'Nouvelle unité alternative' : 'Modifier la conversion'
+    : packagingEditor === 'new' ? 'Nouveau conditionnement' : 'Modifier le conditionnement'
+
+  return <section aria-labelledby="product-units-heading" className="space-y-4 rounded-xl border border-slate-300 bg-slate-50 p-4 sm:p-6">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 id="product-units-heading" className="text-xl font-bold text-slate-900">Unités alternatives et conditionnements</h2>
+        <p className="mt-1 text-sm text-slate-700">Produit : <strong>{product.name}</strong> ({product.product_code})</p>
+        <p className="mt-1 text-sm text-slate-700">Unité de base : <strong>{baseUnitLabel}</strong>. Aucune conversion implicite n’est créée pour cette unité.</p>
+        <p className="mt-1 text-sm text-slate-700">Une unité alternative est convertie avec « unités de base par unité alternative ». Sens inverse : quantité de base ÷ facteur = quantité alternative.</p>
+        <p className="mt-1 text-sm text-slate-700">Les facteurs marqués ≈ sont arrondis à l’affichage ; leur valeur exacte reste conservée.</p>
+      </div>
+      {isAdmin && <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy || uncertain} className="rounded-lg bg-blue-700 px-3 py-2 font-semibold text-white hover:bg-blue-800 disabled:opacity-50" onClick={event => { returnFocus.current = event.currentTarget; openNewConversion() }}>Ajouter une unité alternative</button>
+        <button type="button" disabled={busy || uncertain || activeConversions.length === 0} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={event => { returnFocus.current = event.currentTarget; openNewPackaging() }}>Ajouter un conditionnement</button>
+      </div>}
+    </div>
+
+    {!editorOpen && feedback}
 
     <div className="grid gap-4 xl:grid-cols-2">
       <section className="rounded-lg border border-slate-300 bg-white p-4">
@@ -371,10 +433,12 @@ export default function ProductUnitsSection({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="font-semibold text-slate-900">{item.unit_name} ({item.unit_code}){!item.is_active && <span className="ml-2 text-sm font-normal text-slate-600">— inactive</span>}</p>
-                <p className="mt-1 text-sm text-slate-700">1 {item.unit_code} = {item.base_units_per_unit} {product.base_unit_code}</p>
-                <p className="text-sm text-slate-700">1 {product.base_unit_code} = 1 ÷ {item.base_units_per_unit} {item.unit_code}</p>
+                <p className="mt-1 text-sm text-slate-700">1 {item.unit_code} = <FactorDisplay value={item.base_units_per_unit} /> {product.base_unit_code}</p>
+                <p className="text-sm text-slate-700">{formatFactor(item.base_units_per_unit) === '0.00'
+                  ? 'Conversion inverse : quantité de base ÷ facteur exact.'
+                  : <>1 {product.base_unit_code} = 1 ÷ <FactorDisplay value={item.base_units_per_unit} /> {item.unit_code}</>}</p>
               </div>
-              {isAdmin && <button type="button" disabled={busy || uncertain} className="rounded-lg border border-slate-500 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => openEditConversion(item)}>Modifier</button>}
+              {isAdmin && <button type="button" disabled={busy || uncertain} className="rounded-lg border border-slate-500 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={event => { returnFocus.current = event.currentTarget; openEditConversion(item) }}>Modifier</button>}
             </div>
           </li>)}
         </ul>
@@ -388,18 +452,19 @@ export default function ProductUnitsSection({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="font-semibold text-slate-900">{item.name} ({item.package_code}){item.is_preferred_purchase_package && item.is_active && <span className="ml-2 rounded-full bg-green-100 px-2 py-1 text-xs font-semibold text-green-900">Achat préféré</span>}</p>
-                <p className="mt-1 text-sm text-slate-700">Équivalent à {item.base_units_per_unit} {product.base_unit_code} via {item.unit_name} ({item.unit_code}).</p>
+                <p className="mt-1 text-sm text-slate-700">Équivalent à <FactorDisplay value={item.base_units_per_unit} /> {product.base_unit_code} via {item.unit_name} ({item.unit_code}).</p>
                 <p className="text-sm text-slate-700">Code-barres : {item.barcode || 'Non défini'} · {item.is_active ? 'Actif' : 'Inactif'}</p>
               </div>
-              {isAdmin && <button type="button" disabled={busy || uncertain} className="rounded-lg border border-slate-500 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => openEditPackaging(item)}>Modifier</button>}
+              {isAdmin && <button type="button" disabled={busy || uncertain} className="rounded-lg border border-slate-500 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={event => { returnFocus.current = event.currentTarget; openEditPackaging(item) }}>Modifier</button>}
             </div>
           </li>)}
         </ul>
       </section>
     </div>
 
-    {isAdmin && conversionEditor !== null && conversionDraft && <form className="rounded-lg border border-blue-200 bg-white p-4" onSubmit={submitConversion} noValidate>
-      <h3 className="text-lg font-bold text-slate-900">{conversionEditor === 'new' ? 'Nouvelle unité alternative' : 'Modifier la conversion'}</h3>
+    {isAdmin && editorOpen && <ActionDialog title={editorTitle} busy={busy} onClose={cancelEditor} returnFocus={returnFocus}>
+    {feedback}
+    {conversionEditor !== null && conversionDraft && <form className="rounded-lg border border-blue-200 bg-white p-4" onSubmit={submitConversion} noValidate>
       <p className="mt-1 text-sm text-slate-700">Le facteur signifie combien d’unités de base contient exactement une unité alternative. Il est conservé comme texte décimal et envoyé sans conversion JavaScript Number.</p>
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
@@ -413,7 +478,8 @@ export default function ProductUnitsSection({
         </div>
         <div>
           <label htmlFor="conversion-factor" className="mb-1 block text-sm font-semibold text-slate-700">Unités de base par unité alternative</label>
-          <input id="conversion-factor" type="text" inputMode="decimal" value={conversionDraft.base_units_per_unit} aria-invalid={Boolean(textError('base_units_per_unit'))} className={fieldClass(Boolean(textError('base_units_per_unit')))} onChange={event => updateConversionField('base_units_per_unit', event.target.value)} />
+          <input id="conversion-factor" type="text" inputMode="decimal" value={focusedFactor ?? formatFactor(conversionDraft.base_units_per_unit)} title={factorIsRounded(conversionDraft.base_units_per_unit) ? `Valeur exacte : ${conversionDraft.base_units_per_unit}` : undefined} aria-invalid={Boolean(textError('base_units_per_unit'))} className={fieldClass(Boolean(textError('base_units_per_unit')))} onFocus={() => setFocusedFactor(factorIsRounded(conversionDraft.base_units_per_unit) ? conversionDraft.base_units_per_unit : formatFactor(conversionDraft.base_units_per_unit))} onBlur={() => setFocusedFactor(null)} onChange={event => { setFocusedFactor(event.target.value); updateConversionField('base_units_per_unit', event.target.value) }} />
+          {factorIsRounded(conversionDraft.base_units_per_unit) && focusedFactor === null && <p className="mt-1 text-xs text-slate-600">Valeur arrondie à l’affichage. Sélectionnez le champ pour voir la valeur exacte.</p>}
           <p className="mt-1 text-xs text-slate-600">Plage 0 &lt; facteur ≤ 99999999999,99999999 ; au plus 8 décimales, sans arrondi.</p>
           {textError('base_units_per_unit') && <p className="mt-1 text-sm text-red-800">{textError('base_units_per_unit')}</p>}
         </div>
@@ -428,8 +494,7 @@ export default function ProductUnitsSection({
       </div>
     </form>}
 
-    {isAdmin && packagingEditor !== null && packagingDraft && <form className="rounded-lg border border-blue-200 bg-white p-4" onSubmit={submitPackaging} noValidate>
-      <h3 className="text-lg font-bold text-slate-900">{packagingEditor === 'new' ? 'Nouveau conditionnement' : 'Modifier le conditionnement'}</h3>
+    {packagingEditor !== null && packagingDraft && <form className="rounded-lg border border-blue-200 bg-white p-4" onSubmit={submitPackaging} noValidate>
       <p className="mt-1 text-sm text-slate-700">Le conditionnement désigne un colis commercial lié à une conversion d’unité ; il ne remplace ni l’unité de base ni l’unité alternative.</p>
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
@@ -451,7 +516,7 @@ export default function ProductUnitsSection({
           <label htmlFor="package-conversion" className="mb-1 block text-sm font-semibold text-slate-700">Conversion associée (obligatoire)</label>
           <select id="package-conversion" value={packagingDraft.product_unit_conversion_id} aria-invalid={Boolean(textError('product_unit_conversion_id'))} className={fieldClass(Boolean(textError('product_unit_conversion_id')))} onChange={event => updatePackagingField('product_unit_conversion_id', event.target.value)}>
             <option value="">Choisir une conversion active</option>
-            {activeConversions.map(item => <option key={item.product_unit_conversion_id} value={item.product_unit_conversion_id}>{item.unit_name} ({item.unit_code}) — 1 = {item.base_units_per_unit} {product.base_unit_code}</option>)}
+            {activeConversions.map(item => <option key={item.product_unit_conversion_id} value={item.product_unit_conversion_id} title={factorIsRounded(item.base_units_per_unit) ? `Valeur exacte : ${item.base_units_per_unit}` : undefined}>{item.unit_name} ({item.unit_code}) — 1 = {factorIsRounded(item.base_units_per_unit) ? '≈ ' : ''}{formatFactor(item.base_units_per_unit)} {product.base_unit_code}</option>)}
             {conversions?.find(item => item.product_unit_conversion_id === packagingDraft.product_unit_conversion_id && !item.is_active) &&
               <option value={packagingDraft.product_unit_conversion_id}>Conversion inactive — association conservée</option>}
           </select>
@@ -480,5 +545,6 @@ export default function ProductUnitsSection({
         <button type="button" disabled={busy} className="rounded-lg border border-slate-500 bg-white px-4 py-2 font-semibold text-slate-800" onClick={cancelEditor}>Annuler</button>
       </div>
     </form>}
+    </ActionDialog>}
   </section>
 }

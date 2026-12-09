@@ -5,10 +5,12 @@ import Laboratory from './Laboratory'
 import CatalogueProducts from './CatalogueProducts'
 import CatalogueManufacturers from './CatalogueManufacturers'
 import Sidebar from './Sidebar'
+import AccountMenu from './AccountMenu'
 import type { Page } from './Sidebar'
 import { StorageLocationsPage } from './StorageLocations'
 import Users from './Users'
 import Warehouses from './Warehouses'
+import Suppliers from './Suppliers'
 
 type User = Awaited<ReturnType<typeof session>>
 
@@ -31,6 +33,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [page, setPage] = useState<Page>('laboratory')
@@ -48,6 +51,7 @@ export default function App() {
   const pendingScreenChangesRef = useRef(false)
   const pendingProductChangesRef = useRef(false)
   const pendingManufacturerChangesRef = useRef(false)
+  const pendingSupplierChangesRef = useRef(false)
   const passwordDraftRef = useRef(false)
   const [catalogueReferenceVersion, setCatalogueReferenceVersion] = useState(0)
 
@@ -62,8 +66,13 @@ export default function App() {
     pendingManufacturerChangesRef.current = pending
     pendingScreenChangesRef.current = pending
   }, [])
+  const reportSupplierChanges = useCallback((pending: boolean) => {
+    pendingSupplierChangesRef.current = pending
+    pendingScreenChangesRef.current = pending
+  }, [])
   const hasPendingScreenChanges = () => pendingScreenChangesRef.current ||
     pendingProductChangesRef.current || pendingManufacturerChangesRef.current ||
+    pendingSupplierChangesRef.current ||
     (page === 'password' && Boolean(current || next || confirmation))
   const confirmLeavingScreen = () => !hasPendingScreenChanges() || window.confirm(
     'Quitter cet écran ? Tout contenu non enregistré ou résultat à vérifier présent ici sera perdu. Aucune mutation ne sera rejouée.',
@@ -76,7 +85,10 @@ export default function App() {
         pendingProductChangesRef.current = false
         pendingManufacturerChangesRef.current = false
       }
-    } else pendingScreenChangesRef.current = false
+    } else {
+      if (page === 'suppliers') pendingSupplierChangesRef.current = false
+      pendingScreenChangesRef.current = false
+    }
     pendingScreenChangesRef.current = false
     if (page === 'password') { setCurrent(''); setNext(''); setConfirmation('') }
     setPage(nextPage)
@@ -112,7 +124,7 @@ export default function App() {
   useEffect(() => {
     const preventLeavingDuringRequest = (event: BeforeUnloadEvent) => {
       if (!busyRef.current && !pendingScreenChangesRef.current && !pendingProductChangesRef.current &&
-          !pendingManufacturerChangesRef.current && !passwordDraftRef.current) return
+          !pendingManufacturerChangesRef.current && !pendingSupplierChangesRef.current && !passwordDraftRef.current) return
       event.preventDefault()
       event.returnValue = ''
     }
@@ -185,6 +197,7 @@ export default function App() {
     pendingScreenChangesRef.current = false
     pendingProductChangesRef.current = false
     pendingManufacturerChangesRef.current = false
+    pendingSupplierChangesRef.current = false
   }
 
   const begin = () => { generation.current++; busyRef.current = true; setBusy(true); setError(''); setNotice('') }
@@ -284,15 +297,33 @@ export default function App() {
   const mandatory = user?.password_change_required === true
   return (
     <div className="app">
-      <header className={`topbar${user ? ' authenticated-topbar' : ''}`}>{!user && <div className="brand"><span className="brand-mark" aria-hidden="true">L</span><span>LabStock<small>Gestion de laboratoire</small></span></div>}{user && <div className="account"><span>{user.name} <small>{user.role === 'Admin' ? 'Administrateur' : 'Utilisateur'}</small></span></div>}</header>
+      <header className={`topbar${user ? ' authenticated-topbar' : ''}`}>
+        <div className="brand"><span className="brand-mark" aria-hidden="true">L</span><span className="brand-name">LabStock</span></div>
+        {user && <AccountMenu user={user} busy={busy} onChangePassword={() => navigate('password')} onLogout={onLogout} />}
+      </header>
       {loading ? <main className="center"><p role="status">Vérification de la session…</p></main> : !user ? (
-        <main className="center"><section className="card login"><span className="eyebrow">ESPACE SÉCURISÉ</span><h1 tabIndex={-1}>Connexion</h1><p>Accédez à votre espace de laboratoire.</p>
+        <main className="center login-page"><section className="card login">
+          <span className="eyebrow login-badge"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6zM9 12l2 2 4-4" /></svg>ESPACE SÉCURISÉ</span>
+          <h1 tabIndex={-1}>Connexion</h1><p className="login-lead">Accédez à votre espace de laboratoire.</p>
           {notice && <p className="notice" role="status">{notice}</p>}
           {error && <p className="error" role="alert">{error}</p>}
           <form onSubmit={onLogin} noValidate>
-            <label htmlFor="email">Adresse e-mail (obligatoire)</label><input id="email" type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required />
-            <label htmlFor="password">Mot de passe (obligatoire)</label><input id="password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required />
-            <button type="submit" disabled={busy}>{busy ? 'Connexion en cours…' : 'Se connecter'}</button>
+            <label htmlFor="email">Adresse e-mail (obligatoire)</label>
+            <div className="field-with-icon">
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6" /></svg>
+              <input id="email" type="email" autoComplete="username" placeholder="nom@laboratoire.com" value={email} onChange={e => setEmail(e.target.value)} required />
+            </div>
+            <label htmlFor="password">Mot de passe (obligatoire)</label>
+            <div className="field-with-icon has-toggle">
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3" /></svg>
+              <input id="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="Votre mot de passe" value={password} onChange={e => setPassword(e.target.value)} required />
+              <button type="button" className="field-toggle" aria-pressed={showPassword} aria-label={showPassword ? 'Masquer la saisie' : 'Afficher la saisie'} onClick={() => setShowPassword(value => !value)}>
+                <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">{showPassword
+                  ? <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a15 15 0 0 1-3 3.8M6.5 6.6A15 15 0 0 0 2.5 12S6 19 12 19a9.7 9.7 0 0 0 4-.9" />
+                  : <path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6" />}</svg>
+              </button>
+            </div>
+            <button type="submit" className="login-submit" disabled={busy}>{busy ? 'Connexion en cours…' : 'Se connecter'}</button>
           </form><p className="help">Votre compte est créé par un administrateur. Contactez-le si vous ne pouvez pas accéder à votre compte.</p>
         </section></main>
       ) : (
@@ -302,7 +333,7 @@ export default function App() {
             {!mandatory && page !== 'laboratory' && <nav className="breadcrumb" aria-label="Fil d’Ariane">
               <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : 'Organisation'}</span>
               <span aria-hidden="true">/</span>
-              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : 'Entrepôts'}</span>
+              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : page === 'suppliers' ? 'Fournisseurs' : 'Entrepôts'}</span>
             </nav>}
             {error && <p className="error" role="alert">{error}</p>}
             {notice && <p className="notice" role="status">{notice}</p>}
@@ -312,7 +343,7 @@ export default function App() {
                 <label htmlFor="new-password">Nouveau mot de passe</label><input id="new-password" type="password" autoComplete="new-password" aria-describedby="password-help" value={next} onChange={e => setNext(e.target.value)} required /><p id="password-help" className="field-help">Au moins 8 caractères, pas uniquement des espaces, et au plus 72 octets UTF-8.</p>
                 <label htmlFor="confirmation">Confirmer le nouveau mot de passe</label><input id="confirmation" type="password" autoComplete="new-password" value={confirmation} onChange={e => setConfirmation(e.target.value)} required />
                 <button disabled={busy}>{busy ? 'Modification en cours…' : 'Modifier mon mot de passe'}</button>
-              </form></section> : page === 'laboratory' ? <Laboratory key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'users' && user.role === 'Admin' ? <Users key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} onSelfDeactivated={selfDeactivated} onSelfDeactivationUncertain={selfDeactivationUncertain} /> : page === 'warehouses' ? <Warehouses key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'storage-locations' ? <StorageLocationsPage key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'products' || page === 'manufacturers' ? <>
+              </form></section> : page === 'laboratory' ? <Laboratory key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'users' && user.role === 'Admin' ? <Users key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} onSelfDeactivated={selfDeactivated} onSelfDeactivationUncertain={selfDeactivationUncertain} /> : page === 'warehouses' ? <Warehouses key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'storage-locations' ? <StorageLocationsPage key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPendingScreenChanges} /> : page === 'suppliers' ? <Suppliers key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportSupplierChanges} /> : page === 'products' || page === 'manufacturers' ? <>
                 <section hidden={page !== 'products'}>
                   <CatalogueProducts key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportProductChanges} referenceVersion={catalogueReferenceVersion} />
                 </section>

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent } from 'react'
 import { ApiError, listUsers, mutateUsers, passwordValid } from './api'
 import type { CreateAccount, ManagedUser, User, UsersPage } from './api'
+import ActionDialog from './ActionDialog'
 
 type Props = {
   user: User
@@ -11,7 +12,7 @@ type Props = {
   onSelfDeactivated: () => void
   onSelfDeactivationUncertain: () => void
 }
-type Action = { kind: 'create' } | { kind: 'status' | 'reset'; target: ManagedUser }
+type Action = { kind: 'create' } | { kind: 'status' | 'reset' | 'view'; target: ManagedUser }
 type AccountField = 'first_name' | 'last_name' | 'email' | 'phone_number' | 'password' | 'confirmation'
 const pageSize = 10
 
@@ -30,35 +31,6 @@ function errorText(error: unknown): string {
   if (error.status === 400) return 'La demande a été refusée. Vérifiez les données saisies ou le jeton CSRF.'
   if (error.status === 409) return 'La demande est en conflit avec l’état actuel du compte. Actualisez la liste.'
   return `La demande a été refusée ou le serveur est indisponible (${error.status}).`
-}
-
-function Modal({ title, children, busy, onClose, returnFocus }: {
-  title: string; children: ReactNode; busy: boolean; onClose: () => void; returnFocus: { current: HTMLElement | null }
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const returnTarget = returnFocus.current
-    const dialog = ref.current
-    dialog?.showModal()
-    const initialFocus = dialog?.querySelector<HTMLElement>('[autofocus]') ?? dialog?.querySelector<HTMLElement>('input, select, button')
-    initialFocus?.focus()
-    return () => {
-      window.setTimeout(() => {
-        if (returnTarget?.isConnected && !returnTarget.matches(':disabled')) returnTarget.focus()
-        else document.getElementById('users-title')?.focus()
-      }, 0)
-    }
-  }, [returnFocus])
-  return <dialog ref={ref} aria-labelledby="dialog-title"
-    onKeyDown={event => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        if (!busy) onClose()
-      }
-    }}
-    onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
-    <h2 id="dialog-title">{title}</h2>{children}
-  </dialog>
 }
 
 function PasswordFields({ password, setPassword, confirmation, setConfirmation, busy, label, validationField, errorId }: {
@@ -253,14 +225,22 @@ export default function Users({ user, onAuthFailure, onBusyChange, onPendingChan
     {!loading && !result && <button className="quiet" onClick={refresh}>Réessayer</button>}
     {result && <>{result.items.length === 0 ? <p>Aucun utilisateur trouvé.</p> : <div className="users-list">{result.items.map(account => <article className="panel user-card" key={account.user_id}>
       <div><h2>{account.full_name}</h2><p>{account.email}</p><p>Rôle(s) : {account.roles.length ? account.roles.join(', ') : 'Aucun'} · {account.is_active ? 'Actif' : 'Inactif'}</p></div>
-      <div className="actions"><button className={account.is_active ? 'danger' : 'quiet'} disabled={busy || uncertain} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'status', target: account }) }}>{account.is_active ? 'Désactiver' : 'Activer'} <span className="visually-hidden">{account.full_name}</span></button>
+      <div className="actions"><button className="quiet" disabled={busy} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'view', target: account }) }}>Consulter <span className="visually-hidden">{account.full_name}</span></button><button className={account.is_active ? 'danger' : 'quiet'} disabled={busy || uncertain} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'status', target: account }) }}>{account.is_active ? 'Désactiver' : 'Activer'} <span className="visually-hidden">{account.full_name}</span></button>
       {account.user_id !== user.id && <button className="danger" disabled={busy || uncertain} onClick={event => { returnFocus.current = event.currentTarget; setActionError(''); setActionDraftPending(false); setAction({ kind: 'reset', target: account }) }}>Réinitialiser le mot de passe <span className="visually-hidden">de {account.full_name}</span></button>}</div>
     </article>)}</div>}
       <div className="pagination"><button className="quiet" disabled={busy || page <= 1} onClick={() => changePage(page - 1)}>Précédent</button><span>Page {result.page_number} · {result.total_count} résultat(s)</span><button className="quiet" disabled={busy || page * pageSize >= result.total_count} onClick={() => changePage(page + 1)}>Suivant</button></div></>}
-    {action && <Modal title={action.kind === 'create' ? 'Créer un utilisateur' : action.kind === 'reset' ? 'Réinitialiser le mot de passe' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'} busy={busy} onClose={close} returnFocus={returnFocus}>
+    {action && <ActionDialog title={action.kind === 'create' ? 'Créer un utilisateur' : action.kind === 'reset' ? 'Réinitialiser le mot de passe' : action.kind === 'view' ? `Détail de l’utilisateur · ${action.target.full_name}` : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'} busy={busy} onClose={close} returnFocus={returnFocus}>
       {action.kind === 'create' ? <CreateForm busy={busy} error={actionError} onClose={close} onDirtyChange={setActionDraftPending} onSubmit={account => void submit('', account)} /> :
         action.kind === 'reset' ? <ResetForm target={action.target} busy={busy} error={actionError} onClose={close} onDirtyChange={setActionDraftPending} onSubmit={password => { if (action.target.user_id !== user.id) void submit(`${encodeURIComponent(action.target.user_id)}/reset-password`, { temporary_password: password }) }} /> :
-          <div>{actionError && <p className="error" role="alert">{actionError}</p>}<p>{action.target.is_active ? `Désactiver ${action.target.full_name} ? Ses sessions seront immédiatement révoquées.` : `Réactiver ${action.target.full_name} ? Ses anciennes sessions restent révoquées.`}</p><div className="actions"><button className={action.target.is_active ? 'danger' : ''} disabled={busy} onClick={() => void submit(`${encodeURIComponent(action.target.user_id)}/${action.target.is_active ? 'deactivate' : 'activate'}`, undefined, action.target.is_active && action.target.user_id === user.id)}>{busy ? 'En cours…' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'}</button><button className="quiet" disabled={busy} onClick={close}>Annuler</button></div></div>}
-    </Modal>}
+          action.kind === 'view' ? <div className="user-detail">
+            <dl>
+              <div><dt>Nom complet</dt><dd>{action.target.full_name}</dd></div>
+              <div><dt>Adresse e-mail</dt><dd>{action.target.email}</dd></div>
+              <div><dt>Rôle(s)</dt><dd>{action.target.roles.length ? action.target.roles.join(', ') : 'Aucun'}</dd></div>
+              <div><dt>État du compte</dt><dd>{action.target.is_active ? 'Actif' : 'Inactif'}</dd></div>
+            </dl>
+          </div> :
+          <div>{actionError && <p className="error" role="alert">{actionError}</p>}<p>{action.target.is_active ? `Désactiver ${action.target.full_name} ? Ses sessions seront immédiatement révoquées.` : `Réactiver ${action.target.full_name} ? Ses anciennes sessions restent révoquées.`}</p><div className="actions"><button data-dialog-initial-focus className={action.target.is_active ? 'danger' : ''} disabled={busy} onClick={() => void submit(`${encodeURIComponent(action.target.user_id)}/${action.target.is_active ? 'deactivate' : 'activate'}`, undefined, action.target.is_active && action.target.user_id === user.id)}>{busy ? 'En cours…' : action.target.is_active ? 'Confirmer la désactivation' : 'Confirmer l’activation'}</button><button className="quiet" disabled={busy} onClick={close}>Annuler</button></div></div>}
+    </ActionDialog>}
   </section>
 }

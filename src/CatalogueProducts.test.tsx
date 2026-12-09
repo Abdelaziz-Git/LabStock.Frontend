@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import CatalogueProducts from './CatalogueProducts'
 import { ApiError } from './api'
@@ -14,6 +14,8 @@ vi.mock('./api', async () => {
     getProduct: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
+    listProductUnitConversions: vi.fn(),
+    listProductPackagings: vi.fn(),
   }
 })
 
@@ -57,10 +59,18 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.listProductReferences).mockResolvedValue(references)
   vi.mocked(api.listProducts).mockResolvedValue(emptyPage)
+  vi.mocked(api.listProductUnitConversions).mockResolvedValue([])
+  vi.mocked(api.listProductPackagings).mockResolvedValue([])
   vi.mocked(api.getProduct).mockResolvedValue(version)
   vi.mocked(api.createProduct).mockResolvedValue(version)
   vi.mocked(api.updateProduct).mockResolvedValue(version)
   vi.spyOn(window, 'confirm').mockReturnValue(true)
+  if (!HTMLDialogElement.prototype.showModal) {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value() { this.setAttribute('open', '') },
+    })
+  }
 })
 
 it('autorise la consultation aux deux rôles et réserve la création à Admin', async () => {
@@ -94,6 +104,33 @@ it('présente la hiérarchie des catégories et permet une création sans fabric
   expect(submitted.description).toBeNull()
   expect(submitted.product_category_id).toBe('9007199254740995')
   expect(await screen.findByRole('heading', { name: product.name })).toBeInTheDocument()
+})
+
+it('garde la liste derrière le détail produit et ouvre les unités dans un second dialogue', async () => {
+  vi.mocked(api.listProducts).mockResolvedValue({ items: [product], page: 1, page_size: 50, total_count: 1 })
+  const handlers = props('Admin')
+  render(<CatalogueProducts {...handlers} />)
+  fireEvent.change(await screen.findByLabelText('Recherche par code ou nom'), { target: { value: 'DEMO' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Consulter' }))
+
+  const dialog = await screen.findByRole('dialog', { name: product.name })
+  expect(screen.getByLabelText('Recherche par code ou nom')).toHaveValue('DEMO')
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  expect(dialog).toHaveTextContent('Produit : Produit de démonstration (DEMO-PROD-1)')
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Ajouter une unité alternative' }))
+  expect(screen.getAllByRole('dialog')).toHaveLength(2)
+  const editor = screen.getByRole('dialog', { name: 'Nouvelle unité alternative' })
+  expect(within(editor).getByLabelText('Unité alternative')).toBeInTheDocument()
+  await waitFor(() => expect(handlers.onPendingChangesChange).toHaveBeenLastCalledWith(false))
+
+  vi.mocked(window.confirm).mockClear()
+  fireEvent.keyDown(editor, { key: 'Escape' })
+  expect(screen.getByRole('dialog', { name: product.name })).toBeInTheDocument()
+  expect(screen.queryByRole('dialog', { name: 'Nouvelle unité alternative' })).not.toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Retour à la liste' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(window.confirm).not.toHaveBeenCalled()
 })
 
 it('affiche et conserve les références inactives déjà associées sans bloquer la modification', async () => {

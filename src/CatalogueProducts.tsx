@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, MouseEvent } from 'react'
 import {
   ApiError,
   compareProductQuantities,
@@ -17,6 +17,7 @@ import type {
   ProductReferences,
   User,
 } from './api'
+import ActionDialog from './ActionDialog'
 import ProductUnitsSection from './ProductUnitsSection'
 
 type Props = {
@@ -168,6 +169,7 @@ export default function CatalogueProducts({
   const [unitManagementPending, setUnitManagementPending] = useState(false)
   const sequence = useRef(0)
   const detailSequence = useRef(0)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const isAdmin = user.role === 'Admin'
   const referenceRequestKey = `${referenceVersion}:${referencesReload}`
@@ -224,10 +226,6 @@ export default function CatalogueProducts({
     onPendingChangesChange(Boolean(fields && dirty) || unitManagementPending)
   }, [fields, dirty, unitManagementPending, onPendingChangesChange])
 
-  useEffect(() => {
-    heading.current?.focus()
-  }, [detail?.product.product_id, editorId])
-
   const changeFilter = (key: keyof Omit<ProductFilters, 'search'>, value: string) => {
     setFilters(current => ({ ...current, [key]: value }))
     setPage(1)
@@ -256,7 +254,10 @@ export default function CatalogueProducts({
     }
   }
 
-  const openNew = () => {
+  const openNew = (event: MouseEvent<HTMLButtonElement>) => {
+    returnFocus.current = event.currentTarget
+    detailSequence.current++
+    setDetailLoading(false)
     setDetail(null)
     setEditorId('new')
     setFields(blankProduct())
@@ -272,6 +273,9 @@ export default function CatalogueProducts({
 
   const openEdit = () => {
     if (!detail) return
+    if (unitManagementPending && !window.confirm('Abandonner le brouillon non enregistré des unités et conditionnements ?')) return
+    detailSequence.current++
+    setDetailLoading(false)
     setEditorId(detail.product.product_id)
     setFields(fieldsFromProduct(detail.product))
     setEtag(detail.etag)
@@ -424,7 +428,7 @@ export default function CatalogueProducts({
   }
 
   const showList = () => {
-    if (dirty && !window.confirm('Abandonner le brouillon non enregistré et revenir à la liste ?')) return
+    if ((dirty || unitManagementPending) && !window.confirm('Abandonner le brouillon non enregistré et revenir à la liste ?')) return
     detailSequence.current++
     setDetail(null)
     setEditorId(null)
@@ -484,10 +488,10 @@ export default function CatalogueProducts({
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div>
         <p className="text-xs font-bold uppercase tracking-[.12em] text-blue-700">Catalogue</p>
-        <h1 ref={heading} tabIndex={-1} className="mt-1 text-3xl font-bold text-slate-900">{editorId ? editorId === 'new' ? 'Créer un produit' : 'Modifier la fiche produit' : detail ? detail.product.name : 'Produits'}</h1>
-        <p className="mt-2 max-w-3xl text-sm text-slate-600">{editorId ? 'Renseignez les informations de la fiche. Les champs facultatifs effacés sont transmis explicitement à null.' : detail ? 'Détail de la fiche catalogue. Les seuils ne représentent pas le stock réel.' : 'Consultez les fiches produits. La recherche, les filtres et la pagination sont traités par le serveur.'}</p>
+        <h1 ref={heading} tabIndex={-1} className="mt-1 text-3xl font-bold text-slate-900">Produits</h1>
+        <p className="mt-2 max-w-3xl text-sm text-slate-600">Consultez les fiches produits. La recherche, les filtres et la pagination sont traités par le serveur.</p>
       </div>
-      {!detail && !editorId && isAdmin && <button type="button" className="shrink-0 rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800" onClick={openNew}>Créer un produit</button>}
+      {isAdmin && <button type="button" className="shrink-0 rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800" onClick={openNew}>Créer un produit</button>}
     </div>
     {notice && <p role="status" className="rounded-lg border border-green-300 bg-green-50 p-3 text-green-900">{notice}</p>}
     {referencesLoading && <p role="status" className="rounded-lg bg-white p-4 text-slate-700">Chargement des référentiels…</p>}
@@ -495,7 +499,71 @@ export default function CatalogueProducts({
       <p>{referencesError}</p><button type="button" className="mt-2 rounded-lg bg-blue-700 px-3 py-2 text-white" onClick={() => setReferencesReload(value => value + 1)}>Réessayer le chargement des référentiels</button>
     </div>}
 
-    {editorId && fields ? <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm sm:p-6">
+    <>
+      <div className="grid gap-3 rounded-xl border border-slate-300 bg-white p-4 shadow-sm md:grid-cols-4">
+        <div className="md:col-span-2">
+          <label htmlFor="products-search" className="mb-1 block text-sm font-semibold text-slate-700">Recherche par code ou nom</label>
+          <input id="products-search" type="search" maxLength={100} value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="Code ou nom du produit" className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2" />
+        </div>
+        <div>
+          <label htmlFor="products-type-filter" className="mb-1 block text-sm font-semibold text-slate-700">Type</label>
+          <select id="products-type-filter" value={filters.productTypeCode} onChange={event => changeFilter('productTypeCode', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
+            <option value="">Tous les types</option>
+            {references?.types.map(item => <option key={item.product_type_code} value={item.product_type_code}>{item.name}{item.is_active ? '' : ' — inactive'}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="products-category-filter" className="mb-1 block text-sm font-semibold text-slate-700">Catégorie</label>
+          <select id="products-category-filter" value={filters.productCategoryId} onChange={event => changeFilter('productCategoryId', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
+            <option value="">Toutes les catégories</option>
+            {categoryOptions.map(({ item, depth }) => <option key={item.product_category_id} value={item.product_category_id}>{'\u00a0\u00a0'.repeat(depth)}{depth ? '↳ ' : ''}{item.name}{item.is_active ? '' : ' — inactive'}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="products-state-filter" className="mb-1 block text-sm font-semibold text-slate-700">État</label>
+          <select id="products-state-filter" value={filters.isActive} onChange={event => changeFilter('isActive', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
+            <option value="">Tous les états</option><option value="true">Actif</option><option value="false">Inactif</option>
+          </select>
+        </div>
+      </div>
+      {referencesLoading && <p role="status" className="text-sm text-slate-600">Chargement des listes de filtres…</p>}
+      {detailLoading && !detail && !editorId && <p role="status" className="rounded-lg bg-white p-3 text-slate-700">Chargement du détail du produit…</p>}
+      {formError && !detail && !editorId && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{formError}</p>}
+      {listLoading && <p role="status" className="rounded-lg bg-white p-4 text-slate-700">Chargement des produits…</p>}
+      {listError && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{listError}</p>}
+      {!listLoading && !listError && result && !result.total_count && <div className="rounded-xl border border-slate-300 bg-white p-8 text-center">
+        <h2 className="text-lg font-bold text-slate-800">{filters.search || filters.productTypeCode || filters.productCategoryId || filters.isActive ? 'Aucun résultat' : 'Aucun produit'}</h2>
+        <p className="mt-2 text-sm text-slate-600">{filters.search || filters.productTypeCode || filters.productCategoryId || filters.isActive ? 'Modifiez la recherche ou les filtres.' : 'Aucune fiche produit n’est encore disponible.'}</p>
+      </div>}
+      {!listLoading && result && result.items.length > 0 && <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm" role="region" aria-label="Liste des produits, défilement horizontal disponible" tabIndex={0}>
+        <table className="min-w-[900px] w-full border-collapse text-left text-sm">
+          <thead className="bg-slate-100 text-slate-700"><tr>
+            <th scope="col" className="px-4 py-3">Code</th><th scope="col" className="px-4 py-3">Produit</th><th scope="col" className="px-4 py-3">Type</th><th scope="col" className="px-4 py-3">Catégorie</th><th scope="col" className="px-4 py-3">Unité</th><th scope="col" className="px-4 py-3">État</th><th scope="col" className="px-4 py-3">Action</th>
+          </tr></thead>
+          <tbody className="divide-y divide-slate-200">{result.items.map(item => <tr key={item.product_id} className="hover:bg-blue-50">
+            <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">{item.product_code}</td>
+            <td className="px-4 py-3">{item.name}</td>
+            <td className="px-4 py-3">{item.product_type_name}</td>
+            <td className="px-4 py-3">{productCategoryLabel(item.product_category_id, item.product_category_name, item.product_category_code, categories)}</td>
+            <td className="whitespace-nowrap px-4 py-3">{item.base_unit_code}</td>
+            <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.is_active ? 'bg-green-100 text-green-900' : 'bg-slate-200 text-slate-700'}`}>{item.is_active ? 'Actif' : 'Inactif'}</span></td>
+            <td className="px-4 py-3"><button type="button" className="catalogue-action-button rounded-md border border-blue-700 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50" onClick={event => {
+              returnFocus.current = event.currentTarget
+              void loadDetail(item.product_id)
+            }}>Consulter</button></td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {result && result.total_count > 0 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white p-3">
+        <span className="text-sm text-slate-700">{result.total_count} fiche(s) — page {page} sur {pageCount}</span>
+        <div className="flex gap-2">
+          <button type="button" disabled={page <= 1 || listLoading} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => setPage(current => current - 1)}>Précédent</button>
+          <button type="button" disabled={page >= pageCount || listLoading} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => setPage(current => current + 1)}>Suivant</button>
+        </div>
+      </div>}
+      {(editorId && fields || detail) && <ActionDialog title={editorId ? editorId === 'new' ? 'Créer un produit' : 'Modifier la fiche produit' : detail!.product.name} busy={busy} onClose={editorId ? closeEditor : showList} returnFocus={returnFocus}>
+        <div className="max-h-[calc(100dvh-8rem)] overflow-y-auto pr-1">
+          {editorId && fields ? <div className="rounded-xl border border-slate-300 bg-white p-4 shadow-sm sm:p-6">
       <form className="space-y-7" onSubmit={submit} noValidate>
         <fieldset className="grid min-w-0 gap-4 rounded-lg border border-slate-200 p-4 sm:grid-cols-2">
           <legend className="mb-1 px-2 text-lg font-bold text-slate-800 sm:col-span-2">Identification</legend>
@@ -601,25 +669,54 @@ export default function CatalogueProducts({
       </div>
       {detailLoading && <p role="status">Relecture de la fiche…</p>}
       {formError && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{formError}</p>}
-      <article className="grid gap-4 rounded-xl border border-slate-300 bg-white p-4 shadow-sm sm:grid-cols-2 sm:p-6">
-        <Detail label="Code produit" value={detail.product.product_code} />
-        <Detail label="État" value={detail.product.is_active ? 'Actif' : 'Inactif'} />
-        <Detail label="Nom" value={detail.product.name} />
-        <Detail label="Type" value={`${detail.product.product_type_name} (${detail.product.product_type_code})`} />
-        <Detail label="Catégorie" value={productCategoryLabel(detail.product.product_category_id, detail.product.product_category_name, detail.product.product_category_code, categories)} />
-        <Detail label="Unité de base" value={`${detail.product.base_unit_name} (${detail.product.base_unit_code})`} />
-        <Detail label="Description" value={detail.product.description} />
-        <Detail label="Seuil minimum" value={`${detail.product.minimum_stock_quantity} ${detail.product.base_unit_code}`} />
-        <Detail label="Seuil maximum" value={detail.product.maximum_stock_quantity === null ? 'Non défini' : `${detail.product.maximum_stock_quantity} ${detail.product.base_unit_code}`} />
-        <Detail label="Seuil d’alerte" value={detail.product.alert_threshold_quantity === null ? 'Non défini' : `${detail.product.alert_threshold_quantity} ${detail.product.base_unit_code}`} />
-        <Detail label="Fabricant" value={detail.product.manufacturer_name} />
-        <Detail label="Référence fabricant" value={detail.product.manufacturer_reference} />
-        <Detail label="Durée de conservation" value={detail.product.shelf_life_days === null ? null : `${detail.product.shelf_life_days} jours`} />
-        <Detail label="Conditions de conservation" value={detail.product.storage_conditions} />
-        <Detail label="Fiche de sécurité" value={detail.product.safety_data_sheet_uri} />
-        <Detail label="Criticité" value={detail.product.is_critical ? 'Critique' : 'Normale'} />
-        <Detail label="Stockage particulier" value={detail.product.requires_special_storage ? 'Requis' : 'Non requis'} />
-        <p className="sm:col-span-2 text-sm text-slate-600">Les seuils présentés sont des paramètres catalogue et ne représentent pas un stock réel.</p>
+      <article className="product-sheet">
+        <div className="product-sheet__summary">
+          <p className="product-sheet__code">{detail.product.product_code}</p>
+          <p className="product-sheet__name">{detail.product.name}</p>
+          <div className="product-sheet__badges">
+            <span className={`product-sheet__badge ${detail.product.is_active ? 'product-sheet__badge--ok' : 'product-sheet__badge--muted'}`}>{detail.product.is_active ? 'Actif' : 'Inactif'}</span>
+            <span className="product-sheet__badge">{detail.product.product_type_name}</span>
+            {detail.product.is_critical && <span className="product-sheet__badge product-sheet__badge--danger">Critique</span>}
+            {detail.product.requires_special_storage && <span className="product-sheet__badge product-sheet__badge--warn">Stockage particulier</span>}
+          </div>
+        </div>
+        <section className="product-sheet__section">
+          <h3>Identification</h3>
+          <dl>
+            <Detail label="Code produit" value={detail.product.product_code} />
+            <Detail label="Nom" value={detail.product.name} />
+            <Detail label="Type" value={`${detail.product.product_type_name} (${detail.product.product_type_code})`} />
+            <Detail label="Catégorie" value={productCategoryLabel(detail.product.product_category_id, detail.product.product_category_name, detail.product.product_category_code, categories)} />
+            <Detail label="Unité de base" value={`${detail.product.base_unit_name} (${detail.product.base_unit_code})`} />
+            <Detail label="Description" value={detail.product.description} wide />
+          </dl>
+        </section>
+        <section className="product-sheet__section">
+          <h3>Seuils de stock</h3>
+          <dl className="product-sheet__stats">
+            <Detail label="Seuil minimum" value={`${detail.product.minimum_stock_quantity} ${detail.product.base_unit_code}`} />
+            <Detail label="Seuil maximum" value={detail.product.maximum_stock_quantity === null ? 'Non défini' : `${detail.product.maximum_stock_quantity} ${detail.product.base_unit_code}`} />
+            <Detail label="Seuil d’alerte" value={detail.product.alert_threshold_quantity === null ? 'Non défini' : `${detail.product.alert_threshold_quantity} ${detail.product.base_unit_code}`} />
+          </dl>
+          <p className="product-sheet__note">Les seuils présentés sont des paramètres catalogue et ne représentent pas un stock réel.</p>
+        </section>
+        <section className="product-sheet__section">
+          <h3>Fabricant</h3>
+          <dl>
+            <Detail label="Fabricant" value={detail.product.manufacturer_name} />
+            <Detail label="Référence fabricant" value={detail.product.manufacturer_reference} />
+          </dl>
+        </section>
+        <section className="product-sheet__section">
+          <h3>Conservation et sécurité</h3>
+          <dl>
+            <Detail label="Durée de conservation" value={detail.product.shelf_life_days === null ? null : `${detail.product.shelf_life_days} jours`} />
+            <Detail label="Stockage particulier" value={detail.product.requires_special_storage ? 'Requis' : 'Non requis'} />
+            <Detail label="Criticité" value={detail.product.is_critical ? 'Critique' : 'Normale'} />
+            <Detail label="Fiche de sécurité" value={detail.product.safety_data_sheet_uri} />
+            <Detail label="Conditions de conservation" value={detail.product.storage_conditions} wide />
+          </dl>
+        </section>
       </article>
       <ProductUnitsSection
         product={detail.product}
@@ -629,72 +726,16 @@ export default function CatalogueProducts({
         onAuthFailure={onAuthFailure}
         onPendingChangesChange={setUnitManagementPending}
       />
-    </div> : <>
-      <div className="grid gap-3 rounded-xl border border-slate-300 bg-white p-4 shadow-sm md:grid-cols-4">
-        <div className="md:col-span-2">
-          <label htmlFor="products-search" className="mb-1 block text-sm font-semibold text-slate-700">Recherche par code ou nom</label>
-          <input id="products-search" type="search" maxLength={100} value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder="Code ou nom du produit" className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2" />
+    </div> : null}
         </div>
-        <div>
-          <label htmlFor="products-type-filter" className="mb-1 block text-sm font-semibold text-slate-700">Type</label>
-          <select id="products-type-filter" value={filters.productTypeCode} onChange={event => changeFilter('productTypeCode', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
-            <option value="">Tous les types</option>
-            {references?.types.map(item => <option key={item.product_type_code} value={item.product_type_code}>{item.name}{item.is_active ? '' : ' — inactive'}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="products-category-filter" className="mb-1 block text-sm font-semibold text-slate-700">Catégorie</label>
-          <select id="products-category-filter" value={filters.productCategoryId} onChange={event => changeFilter('productCategoryId', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
-            <option value="">Toutes les catégories</option>
-            {categoryOptions.map(({ item, depth }) => <option key={item.product_category_id} value={item.product_category_id}>{'\u00a0\u00a0'.repeat(depth)}{depth ? '↳ ' : ''}{item.name}{item.is_active ? '' : ' — inactive'}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="products-state-filter" className="mb-1 block text-sm font-semibold text-slate-700">État</label>
-          <select id="products-state-filter" value={filters.isActive} onChange={event => changeFilter('isActive', event.target.value)} className="w-full rounded-lg border border-slate-500 bg-white px-3 py-2">
-            <option value="">Tous les états</option><option value="true">Actif</option><option value="false">Inactif</option>
-          </select>
-        </div>
-      </div>
-      {referencesLoading && <p role="status" className="text-sm text-slate-600">Chargement des listes de filtres…</p>}
-      {detailLoading && <p role="status" className="rounded-lg bg-white p-3 text-slate-700">Chargement du détail du produit…</p>}
-      {formError && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{formError}</p>}
-      {listLoading && <p role="status" className="rounded-lg bg-white p-4 text-slate-700">Chargement des produits…</p>}
-      {listError && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-red-900">{listError}</p>}
-      {!listLoading && !listError && result && !result.total_count && <div className="rounded-xl border border-slate-300 bg-white p-8 text-center">
-        <h2 className="text-lg font-bold text-slate-800">{filters.search || filters.productTypeCode || filters.productCategoryId || filters.isActive ? 'Aucun résultat' : 'Aucun produit'}</h2>
-        <p className="mt-2 text-sm text-slate-600">{filters.search || filters.productTypeCode || filters.productCategoryId || filters.isActive ? 'Modifiez la recherche ou les filtres.' : 'Aucune fiche produit n’est encore disponible.'}</p>
-      </div>}
-      {!listLoading && result && result.items.length > 0 && <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm" role="region" aria-label="Liste des produits, défilement horizontal disponible" tabIndex={0}>
-        <table className="min-w-[900px] w-full border-collapse text-left text-sm">
-          <thead className="bg-slate-100 text-slate-700"><tr>
-            <th scope="col" className="px-4 py-3">Code</th><th scope="col" className="px-4 py-3">Produit</th><th scope="col" className="px-4 py-3">Type</th><th scope="col" className="px-4 py-3">Catégorie</th><th scope="col" className="px-4 py-3">Unité</th><th scope="col" className="px-4 py-3">État</th><th scope="col" className="px-4 py-3">Action</th>
-          </tr></thead>
-          <tbody className="divide-y divide-slate-200">{result.items.map(item => <tr key={item.product_id} className="hover:bg-blue-50">
-            <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">{item.product_code}</td>
-            <td className="px-4 py-3">{item.name}</td>
-            <td className="px-4 py-3">{item.product_type_name}</td>
-            <td className="px-4 py-3">{productCategoryLabel(item.product_category_id, item.product_category_name, item.product_category_code, categories)}</td>
-            <td className="whitespace-nowrap px-4 py-3">{item.base_unit_code}</td>
-            <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${item.is_active ? 'bg-green-100 text-green-900' : 'bg-slate-200 text-slate-700'}`}>{item.is_active ? 'Actif' : 'Inactif'}</span></td>
-            <td className="px-4 py-3"><button type="button" className="rounded-md border border-blue-700 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50" onClick={() => void loadDetail(item.product_id)}>Consulter</button></td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-      {result && result.total_count > 0 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white p-3">
-        <span className="text-sm text-slate-700">{result.total_count} fiche(s) — page {page} sur {pageCount}</span>
-        <div className="flex gap-2">
-          <button type="button" disabled={page <= 1 || listLoading} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => setPage(current => current - 1)}>Précédent</button>
-          <button type="button" disabled={page >= pageCount || listLoading} className="rounded-lg border border-slate-500 bg-white px-3 py-2 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50" onClick={() => setPage(current => current + 1)}>Suivant</button>
-        </div>
-      </div>}
-    </>}
+      </ActionDialog>}
+    </>
   </section>
 }
 
-function Detail({ label, value }: { label: string; value: string | null }) {
-  return <div className="min-w-0 border-b border-slate-100 pb-3">
-    <dt className="text-xs font-bold uppercase tracking-wide text-slate-600">{label}</dt>
-    <dd className="mt-1 break-words text-sm text-slate-900">{value || 'Non renseigné'}</dd>
+function Detail({ label, value, wide }: { label: string; value: string | null; wide?: boolean }) {
+  return <div className={`product-sheet__field${wide ? ' product-sheet__field--wide' : ''}`}>
+    <dt>{label}</dt>
+    <dd>{value || 'Non renseigné'}</dd>
   </div>
 }

@@ -7,12 +7,13 @@ type Props = {
   onClose: () => void;
   returnFocus: { current: HTMLElement | null };
   children: ReactNode;
+  className?: string;
 };
 
 function focusDialog(dialog: HTMLDialogElement | null) {
   if (!dialog) return;
   const firstControl = dialog.querySelector<HTMLElement>(
-    '[autofocus], input:not([disabled]), select:not([disabled]), button:not([disabled])',
+    '[data-dialog-initial-focus], [autofocus], input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
   );
   (firstControl ?? dialog.querySelector<HTMLElement>("h2"))?.focus();
 }
@@ -23,6 +24,7 @@ export default function ActionDialog({
   onClose,
   returnFocus,
   children,
+  className,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -34,9 +36,22 @@ export default function ActionDialog({
     focusDialog(dialog);
     return () => {
       window.setTimeout(() => {
-        if (document.querySelector("dialog[open]")) return;
-        if (returnTarget?.isConnected && !returnTarget.matches(":disabled"))
+        const openDialogs = document.querySelectorAll("dialog[open]");
+        const openDialog = openDialogs.item(openDialogs.length - 1);
+        if (
+          openDialog &&
+          returnTarget?.isConnected &&
+          returnTarget.closest("dialog[open]") !== openDialog
+        )
+          return;
+        if (
+          returnTarget?.isConnected &&
+          !returnTarget.matches(":disabled") &&
+          (!openDialog || returnTarget.closest("dialog[open]") === openDialog)
+        )
           returnTarget.focus();
+        else if (openDialog)
+          openDialog.querySelector<HTMLElement>("h2")?.focus();
         else document.querySelector<HTMLElement>(".content h1")?.focus();
       }, 0);
     };
@@ -53,11 +68,13 @@ export default function ActionDialog({
   return (
     <dialog
       ref={dialogRef}
-      className="action-dialog"
+      className={className ? `action-dialog ${className}` : "action-dialog"}
       aria-labelledby={titleId}
+      aria-modal="true"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.preventDefault();
+        event.stopPropagation();
         requestClose();
       }}
       onCancel={(event) => {
@@ -65,9 +82,20 @@ export default function ActionDialog({
         requestClose();
       }}
     >
-      <h2 id={titleId} tabIndex={-1}>
-        {title}
-      </h2>
+      <header className="action-dialog__header">
+        <h2 id={titleId} tabIndex={-1}>
+          {title}
+        </h2>
+        <button
+          type="button"
+          className="quiet action-dialog__close"
+          aria-label="Fermer le dialogue"
+          disabled={busy}
+          onClick={requestClose}
+        >
+          Fermer
+        </button>
+      </header>
       {children}
     </dialog>
   );

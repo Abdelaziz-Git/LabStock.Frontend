@@ -61,6 +61,26 @@ Le formulaire remplace les huit champs modifiables. Les champs obligatoires sont
 
 Le profil affiché et son ETag fort sont associés. Sans ETag accessible, la sauvegarde est désactivée : vérifier l'exposition CORS de `ETag`. Après un conflit `412`, une précondition `428` ou une sauvegarde au résultat incertain, la modification n'est pas rejouée. Une lecture de vérification affiche la dernière version sans toucher au brouillon ; l'utilisateur confirme explicitement avant de l'abandonner. Annuler restaure la version lue sans écrire ; si elle peut être périmée, une nouvelle lecture est nécessaire avant une autre modification.
 
+## Fournisseurs et contacts
+
+L'entrée « Fournisseurs » est disponible dans Organisation, également en navigation clavier, sidebar réduite et menu mobile. `Admin` et `User` peuvent rechercher, paginer et consulter les fiches et contacts ; seul `Admin` peut créer ou modifier. Le mode de changement obligatoire de mot de passe masque les autres pages.
+
+La fiche fournisseur regroupe identification, coordonnées, adresse, conditions de paiement, état, audit, contacts et références produit. Les champs suivent les tailles SQL documentées par l'API ; l'e-mail est vérifié, le site doit être HTTP/HTTPS sans identifiants et le pays utilise deux lettres majuscules. Le code est unique. Une création active et les champs d'audit sont gérés par le serveur. Les contacts peuvent être créés, modifiés et désactivés sans suppression ; il peut y avoir au plus un contact principal actif pour un fournisseur.
+
+Une modification fournisseur utilise exactement le fort ETag reçu à la lecture. Après `412`, `428` ou résultat réseau/serveur incertain, le formulaire garde son brouillon, relit la version serveur et exige une confirmation avant de permettre une nouvelle tentative. Aucune mutation n'est rejouée automatiquement. Les contacts n'ont pas d'ETag : après un résultat incertain, l'écran relit les contacts et exige une confirmation manuelle ; il ne présente pas de garantie de concurrence optimiste. L'API sérialise les écritures d'un fournisseur pour préserver l'unicité du contact principal actif.
+
+### Références produit fournisseur
+
+Dans le détail d'un fournisseur, Admin et User consultent les références fournisseur avec pagination, recherche, état et détail ; seul Admin peut créer ou modifier une offre active. Les formulaires ne proposent pas de suppression, désactivation ou choix du fournisseur préféré. La fiche Produit ne duplique pas ces formulaires : la gestion des offres reste dans le contexte du fournisseur.
+
+Une offre relie un produit actif à sa référence chez le fournisseur. L'unité d'achat est l'unité de mesure portée par le prix et la quantité minimale. L'unité de base peut être utilisée directement ; une autre unité n'est proposée que si le produit possède une conversion active. Si un conditionnement actif est sélectionné, l'unité d'achat est fixée à l'unité de la conversion de ce conditionnement. Sans conditionnement, le prix reste par unité d'achat choisie ; avec conditionnement, il est par unité de ce conditionnement. Ces valeurs sont des références et ne constituent pas une commande ni un mouvement de stock.
+
+Le prix et le code devise sont facultatifs mais doivent être renseignés ensemble. Le formulaire ne déduit jamais de devise. La devise comporte trois lettres majuscules et le serveur confirme qu'elle est reconnue par ses métadonnées ISO 4217. Prix et quantité minimale respectent `decimal(19,4)` ; les identifiants `bigint` et décimaux sont conservés comme chaînes exactes puis sérialisés par `lossless-json`, sans conversion `Number` ni arrondi silencieux. Le délai est un nombre entier positif ou nul et la date de fin ne précède pas la date de début.
+
+Le détail conserve le ETag fort basé sur RowVersion. Une modification envoie exactement cette valeur dans `If-Match`; `412` ou `428` conserve le brouillon et bloque toute nouvelle tentative avant relecture. Après erreur réseau ou serveur, le résultat est incertain : aucune mutation n'est rejouée automatiquement, l'écran propose de relire la liste ou le détail et demande une confirmation manuelle avant une nouvelle tentative. User n'affiche aucun contrôle d'écriture. L'état actif et `IsPreferred` restent contrôlés par le serveur ; aucune protection ETag n'est inventée pour les conversions ou conditionnements, lesquels sont vérifiés transactionnellement par l'API.
+
+Une offre déjà utilisée dans une ligne de commande ou un lot est immuable tant que les données historiques ne copient pas les champs nécessaires à leur interprétation. L'interface affiche le refus métier et conserve l'offre en lecture seule. Les associations fournisseur-produit ne lancent ni commandes, réceptions, lots, inventaires ni mouvements de stock ; ces parcours restent hors périmètre.
+
 ## Utilisateurs
 
 Dans le groupe Organisation, seul un `Admin` voit « Utilisateurs ». La liste est paginée et filtrée côté serveur sur le prénom, le nom ou l'e-mail. Les vérifications d'autorisation restent effectuées par le serveur.

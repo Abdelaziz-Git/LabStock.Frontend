@@ -4,21 +4,26 @@ import {
   changePassword,
   compareProductQuantities,
   createProduct,
+  createSupplierProduct,
+  getSupplierProduct,
   getProduct,
   listProducts,
+  listSupplierProducts,
   login,
   logout,
   normalizeProductQuantity,
   passwordValid,
   session,
   updateProduct,
+  updateSupplierProduct,
 } from './api'
+import type { SupplierProductCreateFields, SupplierProductFields } from './api'
 
 const user = { id: '1', email: 'test@example.test', name: 'Test', role: 'User', password_change_required: false }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const empty = (status = 204) => new Response(null, { status })
-const rawJson = (text: string, etag?: string) => new Response(text, {
-  status: 200,
+const rawJson = (text: string, etag?: string, status = 200) => new Response(text, {
+  status,
   headers: { 'content-type': 'application/json', ...(etag ? { ETag: etag } : {}) },
 })
 
@@ -219,5 +224,72 @@ describe('client API', () => {
     expect(writeBody).toContain('"minimum_stock_quantity":1.2300')
     expect(writeBody).toContain('"maximum_stock_quantity":5.0000')
     expect(writeBody).toContain('"alert_threshold_quantity":0.0001')
+  })
+
+  it('conserve les bigint et decimal(19,4) exacts dans les offres fournisseur au GET, POST et PUT', async () => {
+    const rawOffer = `{
+      "supplier_product_id":9223372036854775807,"supplier_id":9007199254740993,
+      "product_id":9007199254740995,"product_code":"PRECISION-OFFER","product_name":"Offre exacte",
+      "supplier_product_code":"SUP-EXACT-001","purchase_unit_of_measure_id":9007199254740997,
+      "purchase_unit_code":"BOX","purchase_unit_name":"Boîte","product_packaging_id":null,
+      "packaging_code":null,"packaging_name":null,"unit_price":999999999999999.9999,
+      "currency_code":"EUR","standard_lead_time_days":2147483647,
+      "minimum_order_quantity":0.0001,"valid_from":"2026-01-01","valid_to":null,
+      "is_preferred":false,"is_active":true,"created_at_utc":"2026-01-01T00:00:00Z",
+      "created_by_user_id":null,"updated_at_utc":null,"updated_by_user_id":null
+    }`
+    const calls: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/api/Auth/me')) return json({ ...user, role: 'Admin' })
+      if (parsed.pathname.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      if (parsed.pathname === '/api/suppliers/9007199254740993/products' && init?.method === 'POST')
+        return rawJson(rawOffer, '"AAAAAAAAAAA="', 201)
+      if (parsed.pathname === '/api/suppliers/9007199254740993/products/9223372036854775807')
+        return rawJson(rawOffer, init?.method === 'PUT' ? '"BBBBBBBBBBB="' : '"AAAAAAAAAAA="')
+      if (parsed.pathname === '/api/suppliers/9007199254740993/products')
+        return rawJson(`{"items":[${rawOffer}],"page":1,"page_size":20,"total_count":1}`)
+      return empty(500)
+    }))
+
+    const page = await listSupplierProducts('9007199254740993', 1, 20, '')
+    expect(page.items[0].supplier_product_id).toBe('9223372036854775807')
+    expect(page.items[0].product_id).toBe('9007199254740995')
+    expect(page.items[0].unit_price).toBe('999999999999999.9999')
+    expect(page.items[0].minimum_order_quantity).toBe('0.0001')
+    const current = await getSupplierProduct('9007199254740993', page.items[0].supplier_product_id)
+    expect(current.etag).toBe('"AAAAAAAAAAA="')
+
+    const fields: SupplierProductFields = {
+      supplier_product_code: 'SUP-EXACT-002',
+      purchase_unit_of_measure_id: '9007199254740997',
+      product_packaging_id: null,
+      unit_price: '999999999999999.9999',
+      currency_code: 'EUR',
+      standard_lead_time_days: '2147483647',
+      minimum_order_quantity: '0.0001',
+      valid_from: '2026-01-01',
+      valid_to: null,
+    }
+    const update = await updateSupplierProduct(
+      '9007199254740993', current.supplier_product.supplier_product_id, fields, current.etag!, user.id)
+    expect(update.etag).toBe('"BBBBBBBBBBB="')
+    const updateBody = String(calls.find(call => call.init?.method === 'PUT')?.init?.body)
+    expect(updateBody).toContain('"purchase_unit_of_measure_id":9007199254740997')
+    expect(updateBody).toContain('"unit_price":999999999999999.9999')
+    expect(updateBody).toContain('"minimum_order_quantity":0.0001')
+    expect(updateBody).toContain('"standard_lead_time_days":2147483647')
+    expect(calls.find(call => call.init?.method === 'PUT')?.init?.headers).toMatchObject({
+      'If-Match': '"AAAAAAAAAAA="',
+      'X-CSRF-TOKEN': 'csrf-token',
+    })
+
+    const createFields: SupplierProductCreateFields = { ...fields, product_id: '9007199254740995' }
+    await createSupplierProduct('9007199254740993', createFields, user.id)
+    const createBody = String(calls.find(call => call.init?.method === 'POST')?.init?.body)
+    expect(createBody).toContain('"product_id":9007199254740995')
+    expect(createBody).toContain('"purchase_unit_of_measure_id":9007199254740997')
+    expect(createBody).toContain('"unit_price":999999999999999.9999')
   })
 })

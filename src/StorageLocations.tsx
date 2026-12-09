@@ -924,6 +924,9 @@ export default function StorageLocations({
           onClose={closeDialog}
           returnFocus={returnFocus}
         >
+          <p className="mb-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
+            Entrepôt parent : <strong>{warehouse.code} — {warehouse.name}</strong>
+          </p>
           <form className="warehouse-form" onSubmit={save} noValidate>
             {actionError && (
               <p className="error" role="alert">
@@ -988,6 +991,9 @@ export default function StorageLocations({
           onClose={closeDialog}
           returnFocus={returnFocus}
         >
+          <p className="mb-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
+            Entrepôt parent : <strong>{warehouse.code} — {warehouse.name}</strong>
+          </p>
           {detailLoading && <p role="status">Chargement du détail…</p>}
           {detailError && (
             <p className="error" role="alert">

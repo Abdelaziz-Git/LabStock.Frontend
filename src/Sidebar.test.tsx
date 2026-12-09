@@ -55,3 +55,20 @@ it('place Fabricants dans Catalogue et le garde actif en mode réduit, clavier e
   fireEvent.click(mobileToggle)
   expect(screen.getByRole('button', { name: 'Fabricants' })).toBeInTheDocument()
 })
+
+it('place Fournisseurs dans Organisation et garde l’accès au clavier en sidebar réduite et mobile', async () => {
+  const onNavigate = vi.fn()
+  const keyboard = userEvent.setup()
+  render(<Sidebar role="User" page="suppliers" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Fournisseurs' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('button', { name: 'Organisation' })).toHaveAttribute('aria-current', 'location')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Réduire la barre latérale' }))
+  screen.getByRole('button', { name: 'Fournisseurs' }).focus()
+  await keyboard.keyboard('{Enter}')
+  expect(onNavigate).toHaveBeenCalledWith('suppliers')
+
+  const mobileToggle = screen.getByRole('button', { name: 'Ouvrir le menu de navigation' })
+  fireEvent.click(mobileToggle)
+  expect(screen.getByRole('button', { name: 'Fournisseurs' })).toBeInTheDocument()
+})

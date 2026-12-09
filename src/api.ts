@@ -520,6 +520,81 @@ export type Manufacturer = ManufacturerReference & {
 
 export type ManufacturerVersion = { manufacturer: Manufacturer; etag: string | null }
 
+export type SupplierFields = {
+  supplier_code: string
+  legal_name: string
+  trade_name: string | null
+  tax_identifier: string | null
+  registration_identifier: string | null
+  email: string | null
+  phone: string | null
+  website: string | null
+  address_line: string | null
+  city: string | null
+  country_code: string | null
+  payment_terms: string | null
+}
+
+export type Supplier = SupplierFields & {
+  supplier_id: string
+  is_active: boolean
+  created_at_utc: string
+  created_by_user_id: string | null
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+}
+
+export type SupplierVersion = { supplier: Supplier; etag: string | null }
+export type SuppliersPage = { items: Supplier[]; page: number; page_size: number; total_count: number }
+export type SupplierContactFields = {
+  name: string
+  role: string | null
+  email: string | null
+  phone: string | null
+  is_primary: boolean
+}
+export type SupplierContact = SupplierContactFields & {
+  supplier_contact_id: string
+  supplier_id: string
+  is_active: boolean
+}
+export type SupplierContactPatch = Partial<SupplierContactFields & { is_active: boolean }>
+
+export type SupplierProductFields = {
+  supplier_product_code: string
+  purchase_unit_of_measure_id: string
+  product_packaging_id: string | null
+  unit_price: string | null
+  currency_code: string | null
+  standard_lead_time_days: string | null
+  minimum_order_quantity: string | null
+  valid_from: string | null
+  valid_to: string | null
+}
+
+export type SupplierProductCreateFields = SupplierProductFields & { product_id: string }
+
+export type SupplierProduct = SupplierProductFields & {
+  supplier_product_id: string
+  supplier_id: string
+  product_id: string
+  product_code: string
+  product_name: string
+  purchase_unit_code: string
+  purchase_unit_name: string
+  packaging_code: string | null
+  packaging_name: string | null
+  is_preferred: boolean
+  is_active: boolean
+  created_at_utc: string
+  created_by_user_id: string | null
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+}
+
+export type SupplierProductVersion = { supplier_product: SupplierProduct; etag: string | null }
+export type SupplierProductsPage = { items: SupplierProduct[]; page: number; page_size: number; total_count: number }
+
 export type ProductReferences = {
   types: ProductTypeReference[]
   categories: ProductCategoryReference[]
@@ -723,6 +798,285 @@ async function parseManufacturerVersion(response: Response): Promise<Manufacture
   const manufacturer = parseManufacturerDetail(await losslessJson(response, 'invalid_manufacturer'))
   const header = response.headers.get('ETag')
   return { manufacturer, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+function parseSupplier(value: unknown): Supplier {
+  const code = 'invalid_supplier'
+  const item = productObject(value, code)
+  return {
+    supplier_id: productId(item.supplier_id, code)!,
+    supplier_code: productString(item.supplier_code, code),
+    legal_name: productString(item.legal_name, code),
+    trade_name: productNullableString(item.trade_name, code),
+    tax_identifier: productNullableString(item.tax_identifier, code),
+    registration_identifier: productNullableString(item.registration_identifier, code),
+    email: productNullableString(item.email, code),
+    phone: productNullableString(item.phone, code),
+    website: productNullableString(item.website, code),
+    address_line: productNullableString(item.address_line, code),
+    city: productNullableString(item.city, code),
+    country_code: productNullableString(item.country_code, code),
+    payment_terms: productNullableString(item.payment_terms, code),
+    is_active: productBoolean(item.is_active, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productNullableString(item.created_by_user_id, code),
+    updated_at_utc: productNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productNullableString(item.updated_by_user_id, code),
+  }
+}
+
+function parseSupplierContact(value: unknown): SupplierContact {
+  const code = 'invalid_supplier_contacts'
+  const item = productObject(value, code)
+  return {
+    supplier_contact_id: productId(item.supplier_contact_id, code)!,
+    supplier_id: productId(item.supplier_id, code)!,
+    name: productString(item.name, code),
+    role: productNullableString(item.role, code),
+    email: productNullableString(item.email, code),
+    phone: productNullableString(item.phone, code),
+    is_primary: productBoolean(item.is_primary, code),
+    is_active: productBoolean(item.is_active, code),
+  }
+}
+
+function parseSupplierProduct(value: unknown): SupplierProduct {
+  const code = 'invalid_supplier_products'
+  const item = productObject(value, code)
+  const unitPrice = productQuantity(item.unit_price, code, true)
+  const currencyCode = productNullableString(item.currency_code, code)
+  const minimumOrderQuantity = productQuantity(item.minimum_order_quantity, code, true)
+  if ((unitPrice === null) !== (currencyCode === null) ||
+      (currencyCode !== null && !/^[A-Z]{3}$/.test(currencyCode)) ||
+      (minimumOrderQuantity !== null && compareProductQuantities(minimumOrderQuantity, '0') <= 0))
+    throw new ApiError(500, code)
+  return {
+    supplier_product_id: productId(item.supplier_product_id, code)!,
+    supplier_id: productId(item.supplier_id, code)!,
+    product_id: productId(item.product_id, code)!,
+    product_code: productString(item.product_code, code),
+    product_name: productString(item.product_name, code),
+    supplier_product_code: productString(item.supplier_product_code, code),
+    purchase_unit_of_measure_id: productId(item.purchase_unit_of_measure_id, code)!,
+    purchase_unit_code: productString(item.purchase_unit_code, code),
+    purchase_unit_name: productString(item.purchase_unit_name, code),
+    product_packaging_id: productId(item.product_packaging_id, code, true),
+    packaging_code: productNullableString(item.packaging_code, code),
+    packaging_name: productNullableString(item.packaging_name, code),
+    unit_price: unitPrice,
+    currency_code: currencyCode,
+    standard_lead_time_days: item.standard_lead_time_days === null
+      ? null
+      : String(productInteger(item.standard_lead_time_days, code)),
+    minimum_order_quantity: minimumOrderQuantity,
+    valid_from: productNullableString(item.valid_from, code),
+    valid_to: productNullableString(item.valid_to, code),
+    is_preferred: productBoolean(item.is_preferred, code),
+    is_active: productBoolean(item.is_active, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productNullableString(item.created_by_user_id, code),
+    updated_at_utc: productNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productNullableString(item.updated_by_user_id, code),
+  }
+}
+
+async function parseSupplierVersion(response: Response): Promise<SupplierVersion> {
+  const supplier = parseSupplier(await losslessJson(response, 'invalid_supplier'))
+  const header = response.headers.get('ETag')
+  return { supplier, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+export async function listSuppliers(page: number, pageSize: number, search: string): Promise<SuppliersPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search })
+  const data = productObject(await losslessJson(await request('', {}, `suppliers?${query}`), 'invalid_suppliers'), 'invalid_suppliers')
+  if (!Array.isArray(data.items)) throw new ApiError(500, 'invalid_suppliers')
+  return {
+    items: data.items.map(parseSupplier),
+    page: productInteger(data.page, 'invalid_suppliers'),
+    page_size: productInteger(data.page_size, 'invalid_suppliers'),
+    total_count: productInteger(data.total_count, 'invalid_suppliers'),
+  }
+}
+
+export async function getSupplier(supplierId: string): Promise<SupplierVersion> {
+  return parseSupplierVersion(await request(supplierId, {}, 'suppliers'))
+}
+
+async function assertSupplierAdmin(userId: string): Promise<void> {
+  const current = await me()
+  if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+}
+
+export async function createSupplier(fields: SupplierFields, userId: string): Promise<SupplierVersion> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    const token = await csrf()
+    return parseSupplierVersion(await request('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: JSON.stringify(fields),
+    }, 'suppliers'))
+  })
+}
+
+export async function updateSupplier(
+  supplierId: string, fields: SupplierFields, etag: string, userId: string,
+): Promise<SupplierVersion> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    const token = await csrf()
+    return parseSupplierVersion(await request(supplierId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: JSON.stringify(fields),
+    }, 'suppliers'))
+  })
+}
+
+export async function listSupplierContacts(supplierId: string): Promise<SupplierContact[]> {
+  const data = await losslessJson(await request(`${supplierId}/contacts`, {}, 'suppliers'), 'invalid_supplier_contacts')
+  if (!Array.isArray(data)) throw new ApiError(500, 'invalid_supplier_contacts')
+  return data.map(parseSupplierContact)
+}
+
+async function parseSupplierProductVersion(response: Response): Promise<SupplierProductVersion> {
+  const supplierProduct = parseSupplierProduct(await losslessJson(response, 'invalid_supplier_products'))
+  const header = response.headers.get('ETag')
+  return {
+    supplier_product: supplierProduct,
+    etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null,
+  }
+}
+
+export async function listSupplierProducts(
+  supplierId: string, page: number, pageSize: number, search: string,
+): Promise<SupplierProductsPage> {
+  if (!validBigintId(supplierId)) throw new ApiError(400, 'invalid_supplier_id')
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search })
+  const data = productObject(await losslessJson(
+    await request(`${supplierId}/products?${query}`, {}, 'suppliers'),
+    'invalid_supplier_products'), 'invalid_supplier_products')
+  if (!Array.isArray(data.items)) throw new ApiError(500, 'invalid_supplier_products')
+  return {
+    items: data.items.map(parseSupplierProduct),
+    page: productInteger(data.page, 'invalid_supplier_products'),
+    page_size: productInteger(data.page_size, 'invalid_supplier_products'),
+    total_count: productInteger(data.total_count, 'invalid_supplier_products'),
+  }
+}
+
+export async function getSupplierProduct(
+  supplierId: string, supplierProductId: string,
+): Promise<SupplierProductVersion> {
+  if (!validBigintId(supplierId) || !validBigintId(supplierProductId))
+    throw new ApiError(400, 'invalid_supplier_product_id')
+  return parseSupplierProductVersion(await request(
+    `${supplierId}/products/${supplierProductId}`, {}, 'suppliers'))
+}
+
+function supplierProductWriteJson(fields: SupplierProductFields, productIdValue?: string): string {
+  const price = fields.unit_price === null ? null : normalizeProductQuantity(fields.unit_price)
+  const minimum = fields.minimum_order_quantity === null
+    ? null
+    : normalizeProductQuantity(fields.minimum_order_quantity)
+  const leadTime = fields.standard_lead_time_days === null
+    ? null
+    : /^(0|[1-9]\d*)$/.test(fields.standard_lead_time_days)
+      ? Number(fields.standard_lead_time_days)
+      : Number.NaN
+  if ((productIdValue !== undefined && !validBigintId(productIdValue)) ||
+      !fields.supplier_product_code.trim() || fields.supplier_product_code.length > 100 ||
+      fields.supplier_product_code.trim() !== fields.supplier_product_code ||
+      !validBigintId(fields.purchase_unit_of_measure_id) ||
+      (fields.product_packaging_id !== null && !validBigintId(fields.product_packaging_id)) ||
+      (fields.unit_price !== null && (price === null || compareProductQuantities(price, '0') < 0)) ||
+      (fields.minimum_order_quantity !== null && (minimum === null || compareProductQuantities(minimum, '0') <= 0)) ||
+      (fields.unit_price === null) !== (fields.currency_code === null) ||
+      (fields.currency_code !== null && !/^[A-Z]{3}$/.test(fields.currency_code)) ||
+      (fields.standard_lead_time_days !== null &&
+        (leadTime === null || !Number.isSafeInteger(leadTime) || leadTime < 0 || leadTime > 2147483647)) ||
+      (fields.valid_from !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fields.valid_from)) ||
+      (fields.valid_to !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fields.valid_to)) ||
+      (fields.valid_from !== null && fields.valid_to !== null && fields.valid_from > fields.valid_to))
+    throw new ApiError(400, 'invalid_supplier_product')
+
+  const payload = {
+    supplier_product_code: fields.supplier_product_code,
+    purchase_unit_of_measure_id: new LosslessNumber(fields.purchase_unit_of_measure_id),
+    product_packaging_id: fields.product_packaging_id === null
+      ? null
+      : new LosslessNumber(fields.product_packaging_id),
+    unit_price: price === null ? null : new LosslessNumber(price),
+    currency_code: fields.currency_code,
+    standard_lead_time_days: leadTime,
+    minimum_order_quantity: minimum === null ? null : new LosslessNumber(minimum),
+    valid_from: fields.valid_from,
+    valid_to: fields.valid_to,
+    ...(productIdValue === undefined ? {} : { product_id: new LosslessNumber(productIdValue) }),
+  }
+  const body = stringify(payload)
+  if (!body) throw new ApiError(500, 'invalid_supplier_product')
+  return body
+}
+
+export async function createSupplierProduct(
+  supplierId: string, fields: SupplierProductCreateFields, userId: string,
+): Promise<SupplierProductVersion> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    if (!validBigintId(supplierId)) throw new ApiError(400, 'invalid_supplier_id')
+    const token = await csrf()
+    return parseSupplierProductVersion(await request(`${supplierId}/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: supplierProductWriteJson(fields, fields.product_id),
+    }, 'suppliers'))
+  })
+}
+
+export async function updateSupplierProduct(
+  supplierId: string, supplierProductId: string, fields: SupplierProductFields, etag: string, userId: string,
+): Promise<SupplierProductVersion> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    if (!validBigintId(supplierId) || !validBigintId(supplierProductId))
+      throw new ApiError(400, 'invalid_supplier_product_id')
+    const token = await csrf()
+    return parseSupplierProductVersion(await request(`${supplierId}/products/${supplierProductId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: supplierProductWriteJson(fields),
+    }, 'suppliers'))
+  })
+}
+
+export async function createSupplierContact(
+  supplierId: string, fields: SupplierContactFields, userId: string,
+): Promise<SupplierContact> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    const token = await csrf()
+    return parseSupplierContact(await losslessJson(await request(`${supplierId}/contacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: JSON.stringify(fields),
+    }, 'suppliers'), 'invalid_supplier_contacts'))
+  })
+}
+
+export async function updateSupplierContact(
+  supplierId: string, contactId: string, fields: SupplierContactPatch, userId: string,
+): Promise<SupplierContact> {
+  return withAuthLock(async () => {
+    await assertSupplierAdmin(userId)
+    const token = await csrf()
+    return parseSupplierContact(await losslessJson(await request(`${supplierId}/contacts/${contactId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: JSON.stringify(fields),
+    }, 'suppliers'), 'invalid_supplier_contacts'))
+  })
 }
 
 function parseProduct(value: unknown): Product {

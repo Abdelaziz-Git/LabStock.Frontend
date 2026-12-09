@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'products' | 'manufacturers'
+export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'products' | 'manufacturers'
 
 type Props = {
   role: string
@@ -11,18 +11,21 @@ type Props = {
   onLogout: () => void
 }
 
-type IconName = 'organisation' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'catalogue' | 'password' | 'logout'
+type IconName = 'organisation' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'catalogue' | 'products' | 'manufacturers' | 'password' | 'logout'
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, string> = {
-    organisation: 'M3 10.5 12 3l9 7.5M5 9v11h14V9M9 20v-6h6v6',
-    laboratory: 'M9 3h6M10 3v6l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 14h8',
-    users: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
-    warehouses: 'M3 10 12 4l9 6v10H3zM9 20v-6h6v6M7 11h.01M12 11h.01M17 11h.01',
-    'storage-locations': 'M4 4h16v16H4zM8 8h8M8 12h3M15 12h1M8 16h3M15 16h1',
-    catalogue: 'M4 5h16v14H4zM8 9h8M8 12h8M8 15h5',
-    password: 'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3',
-    logout: 'M10 17l5-5-5-5M15 12H3M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7',
+    organisation: 'M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18zM6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4',
+    laboratory: 'M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2M8.5 2h7M7 16h10',
+    users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+    warehouses: 'M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35zM6 18h12M6 14h12M6 10h12',
+    'storage-locations': 'M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0zM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6',
+    suppliers: 'M14 17V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11h3M9 18h6M19 18h2v-5l-3-4h-4v9M7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4M17 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4',
+    catalogue: 'M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
+    products: 'M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zM12 22V12M3.29 7 12 12l8.71-5M7.5 4.27l9 5.15',
+    manufacturers: 'M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2zM17 18h1M12 18h1M7 18h1',
+    password: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
+    logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   }
 
   return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">
@@ -35,17 +38,18 @@ const organizationItems: { page: Exclude<Page, 'password'>; label: string; icon:
   { page: 'users', label: 'Utilisateurs', icon: 'users' },
   { page: 'warehouses', label: 'Entrepôts', icon: 'warehouses' },
   { page: 'storage-locations', label: 'Emplacements', icon: 'storage-locations' },
+  { page: 'suppliers', label: 'Fournisseurs', icon: 'suppliers' },
 ]
 
 export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, onLogout }: Props) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [organizationOpen, setOrganizationOpen] = useState(
-    page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations',
+    page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers',
   )
   const [catalogueOpen, setCatalogueOpen] = useState(page === 'products' || page === 'manufacturers')
   const mobileToggle = useRef<HTMLButtonElement>(null)
-  const organizationActive = page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations'
+  const organizationActive = page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers'
   const catalogueActive = page === 'products' || page === 'manufacturers'
   const visibleItems = organizationItems.filter(item => item.page !== 'users' || role === 'Admin')
 
@@ -63,10 +67,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
 
   return <aside className={`app-sidebar${collapsed ? ' is-collapsed' : ''}${mobileOpen ? ' is-mobile-open' : ''}`}>
     <div className="sidebar-header">
-      <div className="sidebar-brand">
-        <span className="sidebar-brand-mark" aria-hidden="true">L</span>
-        <span className="sidebar-brand-name">LabStock<small>Gestion de laboratoire</small></span>
-      </div>
+      <span className="sidebar-title">Navigation</span>
       <button
         type="button"
         className="sidebar-collapse"
@@ -100,7 +101,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
         >
           <Icon name="organisation" />
           <span className="sidebar-link-label">Organisation</span>
-          <span className="organization-indicator" aria-hidden="true">{organizationOpen ? '⌄' : '›'}</span>
+          <span className="organization-indicator" aria-hidden="true">›</span>
         </button>
         <div id="organization-submenu" className="organization-submenu" role="group" aria-label="Rubriques Organisation" hidden={!organizationOpen}>
           {visibleItems.map(item => {
@@ -137,7 +138,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
         >
           <Icon name="catalogue" />
           <span className="sidebar-link-label">Catalogue</span>
-          <span className="organization-indicator" aria-hidden="true">{catalogueOpen ? '⌄' : '›'}</span>
+          <span className="organization-indicator" aria-hidden="true">›</span>
         </button>
         <div id="catalogue-submenu" className="organization-submenu" role="group" aria-label="Rubriques Catalogue" hidden={!catalogueOpen}>
           <button
@@ -153,7 +154,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
               onNavigate('products')
             }}
           >
-            <Icon name="catalogue" />
+            <Icon name="products" />
             <span className="sidebar-link-label">Produits</span>
           </button>
           <button
@@ -169,7 +170,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
               onNavigate('manufacturers')
             }}
           >
-            <Icon name="catalogue" />
+            <Icon name="manufacturers" />
             <span className="sidebar-link-label">Fabricants</span>
           </button>
         </div>

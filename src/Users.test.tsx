@@ -65,6 +65,27 @@ it('affiche la liste, la pagination et transmet la recherche', async () => {
   expect(urls.some(url => url.includes('pageNumber=1') && url.includes('pageSize=10') && url.includes('searchTerm=absent'))).toBe(true)
 })
 
+it('consulte une fiche en lecture seule et ferme avec Échap en restituant le focus', async () => {
+  await openUsers(async url => {
+    if (url.endsWith('/me')) return json(admin)
+    return json(paged([other]))
+  })
+  await screen.findByRole('heading', { name: 'Compte test' })
+  const trigger = screen.getByRole('button', { name: 'Consulter Compte test' })
+  fireEvent.click(trigger)
+  const dialog = screen.getByRole('dialog', { name: 'Détail de l’utilisateur · Compte test' })
+  expect(within(dialog).getByText('user@example.test')).toBeInTheDocument()
+  expect(within(dialog).getByText('User')).toBeInTheDocument()
+  expect(within(dialog).getByText('Actif')).toBeInTheDocument()
+  expect(within(dialog).getAllByRole('button', { name: /Fermer/ })).toHaveLength(1)
+  expect(within(dialog).queryByRole('button', { name: /Modifier|Désactiver|Réinitialiser/ })).not.toBeInTheDocument()
+  expect(within(dialog).getByRole('heading', { name: 'Détail de l’utilisateur · Compte test' })).toHaveFocus()
+
+  fireEvent.keyDown(dialog, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  await waitFor(() => expect(trigger).toHaveFocus())
+})
+
 it('ignore les résultats de recherche arrivant en retard', async () => {
   let resolveSlow: ((value: Response) => void) | undefined
   await openUsers(async url => {

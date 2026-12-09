@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { ApiError, getLaboratory, updateLaboratory } from "./api";
 import type { LaboratoryFields, LaboratoryVersion, User } from "./api";
 
@@ -127,20 +127,48 @@ function serverErrors(error: ApiError): FieldErrors {
   return result;
 }
 
-function Details({ version }: { version: LaboratoryVersion }) {
+const profileGroups: { title: string; icon: string; keys: Field[] }[] = [
+  { title: "Rattachement", icon: "M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6", keys: ["institution_code", "institution_name"] },
+  { title: "Localisation", icon: "M12 21s-7-5.2-7-11a7 7 0 0 1 14 0c0 5.8-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4", keys: ["address_line", "city", "country_code"] },
+  { title: "Paramètres", icon: "M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0", keys: ["time_zone_id"] },
+];
+
+function Details({ version, action }: { version: LaboratoryVersion; action?: ReactNode }) {
+  const profile = version.profile;
+  const initials = profile.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("");
   return (
-    <dl className="profile-details">
-      {fields.map((field) => (
-        <div key={field.key}>
-          <dt>{field.label}</dt>
-          <dd>{version.profile[field.key] || "Non renseigné"}</dd>
+    <>
+      <div className="profile-hero">
+        <span className="profile-avatar" aria-hidden="true">{initials || "L"}</span>
+        <div className="profile-identity">
+          <h2>{profile.name}</h2>
+          <p>Code laboratoire : <strong>{profile.code}</strong></p>
         </div>
-      ))}
-      <div>
-        <dt>État</dt>
-        <dd>{version.profile.is_active ? "Actif" : "Inactif"}</dd>
+        <span className={`status-badge${profile.is_active ? "" : " is-inactive"}`}>{profile.is_active ? "Actif" : "Inactif"}</span>
+        {action}
       </div>
-    </dl>
+      <div className="profile-groups">
+        {profileGroups.map((group) => (
+          <section key={group.title} className="profile-group" aria-label={group.title}>
+            <h3>
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d={group.icon} /></svg>
+              {group.title}
+            </h3>
+            <dl className="profile-details">
+              {group.keys.map((key) => {
+                const value = profile[key];
+                return (
+                  <div key={key}>
+                    <dt>{fields.find((field) => field.key === key)?.label}</dt>
+                    <dd className={value ? undefined : "is-empty"}>{value || "Non renseigné"}</dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </section>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -356,8 +384,11 @@ export default function Laboratory({
 
   return (
     <section>
-      <span className="eyebrow">ORGANISATION</span>
-      <h1 tabIndex={-1}>Profil du laboratoire</h1>
+      <div className="page-header">
+        <span className="eyebrow">ORGANISATION</span>
+        <h1 tabIndex={-1}>Profil du laboratoire</h1>
+        <p className="page-lead">Identité, localisation et paramètres de votre laboratoire.</p>
+      </div>
       {loading && <p role="status">Chargement du profil…</p>}
       {error && (
         <p className="error" role="alert">
@@ -389,23 +420,26 @@ export default function Laboratory({
             </p>
           )}
           {!editing || user.role !== "Admin" ? (
-            <div className="panel profile-panel">
-              <Details version={version} />
-              {user.role === "Admin" && (
-                <button
-                  disabled={busy || needsVerification}
-                  onClick={() => {
-                    setEditing(true);
-                    setError("");
-                    setNotice("");
-                  }}
-                >
-                  Modifier le profil
-                </button>
-              )}
+            <div className="panel profile-panel profile-view">
+              <Details
+                version={version}
+                action={user.role === "Admin" && (
+                  <button
+                    className="profile-edit"
+                    disabled={busy || needsVerification}
+                    onClick={() => {
+                      setEditing(true);
+                      setError("");
+                      setNotice("");
+                    }}
+                  >
+                    Modifier le profil
+                  </button>
+                )}
+              />
             </div>
           ) : (
-            <form className="panel profile-panel" onSubmit={save} noValidate>
+            <form className="panel profile-panel profile-form" onSubmit={save} noValidate>
               <p>
                 Les champs facultatifs peuvent être effacés. Les champs
                 obligatoires sont indiqués.

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import CatalogueManufacturers from './CatalogueManufacturers'
 import { ApiError } from './api'
@@ -52,6 +52,12 @@ beforeEach(() => {
   vi.mocked(api.createManufacturer).mockResolvedValue(version)
   vi.mocked(api.updateManufacturer).mockResolvedValue(version)
   vi.spyOn(window, 'confirm').mockReturnValue(true)
+  if (!HTMLDialogElement.prototype.showModal) {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value() { this.setAttribute('open', '') },
+    })
+  }
 })
 
 it('gère un référentiel vide et réserve toute écriture au rôle Admin', async () => {
@@ -67,6 +73,21 @@ it('gère un référentiel vide et réserve toute écriture au rôle Admin', asy
   fireEvent.click(screen.getByRole('button', { name: 'Consulter' }))
   expect(await screen.findByRole('heading', { name: manufacturer.name })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Modifier la fiche' })).not.toBeInTheDocument()
+})
+
+it('garde la recherche et la liste visibles derrière le dialogue de consultation', async () => {
+  vi.mocked(api.listManufacturers).mockResolvedValue([reference])
+  render(<CatalogueManufacturers {...props('User')} />)
+  const search = await screen.findByLabelText('Rechercher un fabricant')
+  fireEvent.change(search, { target: { value: 'Demo' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Consulter' }))
+
+  const dialog = await screen.findByRole('dialog', { name: manufacturer.name })
+  expect(screen.getByLabelText('Rechercher un fabricant')).toHaveValue('Demo')
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Retour à la liste' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Rechercher un fabricant')).toHaveValue('Demo')
 })
 
 it('crée et modifie un fabricant avec les champs facultatifs et l’ETag courant', async () => {
