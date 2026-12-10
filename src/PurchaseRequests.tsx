@@ -8,12 +8,14 @@ import {
   listProducts,
   listPurchaseRequests,
   normalizeProductQuantity,
+  transitionPurchaseRequest,
   updatePurchaseRequest,
 } from './api'
 import type {
   Product,
   PurchaseRequest,
   PurchaseRequestFields,
+  PurchaseRequestAction,
   PurchaseRequestVersion,
   User,
 } from './api'
@@ -65,15 +67,25 @@ function statusLabel(statusCode: string): string {
   return statuses.find(status => status.code === statusCode)?.label ?? statusCode
 }
 
+function editable(statusCode: string): boolean {
+  return statusCode === 'Draft' || statusCode === 'Rejected'
+}
+
+const actionLabels: Record<PurchaseRequestAction, string> = {
+  submit: 'Soumettre', approve: 'Approuver', reject: 'Rejeter', cancel: 'Annuler',
+}
+
 function readableError(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Une erreur inattendue est survenue.'
   if (error.status === 0) return 'Impossible de joindre le serveur.'
   if (error.status === 401) return 'Votre session a expiré. Reconnectez-vous avant de continuer.'
-  if (error.status === 403) return 'Accès refusé : seuls les administrateurs peuvent créer ou modifier une demande.'
+  if (error.status === 403) return 'Accès refusé pour cette action.'
   if (error.status === 404) return 'Cette demande n’existe plus. Actualisez la liste.'
   if (error.status === 412) return 'La demande a changé depuis sa lecture. Votre brouillon est conservé ; relisez la dernière version.'
   if (error.status === 428) return 'Le serveur exige un ETag. Votre brouillon est conservé ; relisez le détail avant toute nouvelle sauvegarde.'
   if (error.code === 'purchase_request_not_draft') return 'Cette demande n’est plus un brouillon et ne peut pas être modifiée.'
+  if (error.code === 'invalid_purchase_request_transition') return 'Cette transition n’est plus autorisée. Relisez le détail.'
+  if (error.code === 'purchase_request_has_order') return 'Une commande est déjà associée à cette demande ; elle ne peut pas être annulée.'
   if (error.code === 'draft_status_unavailable') return 'Le statut Draft est indisponible. Aucune demande n’a été créée.'
   if (error.code === 'laboratory_unavailable') return 'Aucun laboratoire actif unique n’est disponible. Aucune demande n’a été créée.'
   if (error.status === 400) {
@@ -119,6 +131,8 @@ export default function PurchaseRequests({
   const [actionError, setActionError] = useState('')
   const [needsVerification, setNeedsVerification] = useState(false)
   const [uncertain, setUncertain] = useState(false)
+  const [transitionAction, setTransitionAction] = useState<PurchaseRequestAction | null>(null)
+  const [transitionReason, setTransitionReason] = useState('')
   const [productSearch, setProductSearch] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [productsLoading, setProductsLoading] = useState(false)
@@ -127,6 +141,7 @@ export default function PurchaseRequests({
   const listSequence = useRef(0)
   const detailSequence = useRef(0)
   const mounted = useRef(false)
+  const transitionHeading = useRef<HTMLHeadingElement>(null)
 
   const changedDraft = useMemo(
     () => draft !== null && initialDraft !== null &&
@@ -171,6 +186,10 @@ export default function PurchaseRequests({
   }, [changedDraft, mode, needsVerification, onPendingChangesChange, uncertain])
 
   useEffect(() => {
+    if (transitionAction) transitionHeading.current?.focus()
+  }, [transitionAction])
+
+  useEffect(() => {
     if (mode !== 'create' && mode !== 'edit') return
     let active = true
     void listProducts(1, 100, {
@@ -198,6 +217,10 @@ export default function PurchaseRequests({
     setLatestVersion(null)
     setMode('view')
     setActionError('')
+    setTransitionAction(null)
+    setTransitionReason('')
+    setNeedsVerification(false)
+    setUncertain(false)
     await readDetail(requestId)
   }
 
@@ -242,7 +265,7 @@ export default function PurchaseRequests({
   }
 
   function beginEdit() {
-    if (!version || version.request.status_code !== 'Draft') return
+    if (!version || !editable(version.request.status_code)) return
     if (!version.etag) {
       setActionError('ETag absent ou inaccessible : la modification est désactivée. Relisez le détail et vérifiez l’exposition CORS de l’en-tête ETag.')
       return
@@ -254,6 +277,8 @@ export default function PurchaseRequests({
     setActionError('')
     setNeedsVerification(false)
     setUncertain(false)
+    setTransitionAction(null)
+    setTransitionReason('')
     setLatestVersion(null)
     setProductSearch('')
     setProducts([])
@@ -367,16 +392,12 @@ export default function PurchaseRequests({
       return
     }
     const latest = await readDetail(selectedId)
-    if (latest && latest.request.status_code !== 'Draft') {
-      setVersion(latest)
-      setLatestVersion(null)
-      setDraft(null)
-      setInitialDraft(null)
-      setMode('view')
+    if (mode === 'view' && latest) {
       setNeedsVerification(false)
       setUncertain(false)
-      setProductsLoading(false)
-      setActionError('Cette demande n’est plus un brouillon ; elle est maintenant en lecture seule.')
+      setTransitionAction(null)
+      setTransitionReason('')
+      setActionError('Détail relu. Vérifiez le statut et les décisions avant toute nouvelle action.')
       return
     }
     setNeedsVerification(true)
@@ -387,16 +408,8 @@ export default function PurchaseRequests({
       setActionError('La version relue ne contient pas d’ETag fort. La modification reste bloquée.')
       return
     }
-    if (latestVersion.request.status_code !== 'Draft') {
-      setVersion(latestVersion)
-      setDraft(null)
-      setInitialDraft(null)
-      setMode('view')
-      setLatestVersion(null)
-      setNeedsVerification(false)
-      setUncertain(false)
-      setProductsLoading(false)
-      setActionError('Cette demande n’est plus un brouillon ; elle est maintenant en lecture seule.')
+    if (!editable(latestVersion.request.status_code)) {
+      setActionError('La version relue n’est plus modifiable. Votre brouillon reste conservé dans ce dialogue.')
       return
     }
     setVersion(latestVersion)
@@ -416,7 +429,53 @@ export default function PurchaseRequests({
     else setSearch(next)
   }
 
+  async function confirmTransition() {
+    if (!transitionAction || !selectedId || !version?.etag || needsVerification || uncertain || saving) return
+    const reason = transitionReason.trim() || null
+    if (transitionAction === 'reject' && !reason) {
+      setActionError('Un motif de rejet est obligatoire.')
+      return
+    }
+    setActionError('')
+    setSaving(true)
+    onBusyChange(true)
+    try {
+      const saved = await transitionPurchaseRequest(selectedId, transitionAction, reason, version.etag, user.id)
+      if (!mounted.current) return
+      setVersion(saved)
+      setLatestVersion(saved)
+      setTransitionAction(null)
+      setTransitionReason('')
+      setLoading(true)
+      setListError('')
+      setReload(value => value + 1)
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403))
+        await onAuthFailure(error)
+      if (!mounted.current) return
+      if (uncertainResult(error) || error instanceof ApiError && (error.status === 412 || error.status === 428 || error.status === 409)) {
+        setNeedsVerification(true)
+        setUncertain(uncertainResult(error))
+      }
+      setActionError(uncertainResult(error)
+        ? 'Résultat incertain : relisez le détail avant toute nouvelle action. La transition ne sera pas rejouée automatiquement.'
+        : readableError(error))
+    } finally {
+      if (mounted.current) {
+        setSaving(false)
+        onBusyChange(false)
+      }
+    }
+  }
+
   const totalPages = result ? Math.max(1, Math.ceil(result.total_count / pageSize)) : 1
+  const request = version?.request
+  const isRequester = request?.requested_by_user_id.toLowerCase() === user.id.toLowerCase()
+  const canEdit = Boolean(request && editable(request.status_code) && (user.role === 'Admin' || isRequester))
+  const canSubmit = Boolean(request && editable(request.status_code) && isRequester)
+  const canDecide = user.role === 'Admin' && request?.status_code === 'Submitted'
+  const canCancel = Boolean(request?.can_cancel)
+  const actionsBlocked = saving || needsVerification || uncertain || !version?.etag
 
   return (
     <section className="purchase-requests" aria-labelledby="purchase-requests-title">
@@ -428,11 +487,9 @@ export default function PurchaseRequests({
             Enregistrez les besoins du laboratoire. Une demande n’est pas une commande et ne réserve ni ne modifie le stock.
           </p>
         </div>
-        {user.role === 'Admin' && (
           <button type="button" className="shrink-0" onClick={openCreate}>
             Créer une demande
           </button>
-        )}
       </div>
 
       <form className="mb-5 flex flex-wrap items-end gap-3" onSubmit={searchSubmit}>
@@ -506,7 +563,7 @@ export default function PurchaseRequests({
       {mode && (
         <ActionDialog
           className="purchase-request-dialog"
-          title={mode === 'create' ? 'Créer une demande d’achat' : mode === 'edit' ? 'Modifier le brouillon' : version?.request.request_number ?? 'Demande d’achat'}
+          title={mode === 'create' ? 'Créer une demande d’achat' : mode === 'edit' ? 'Modifier la demande' : version?.request.request_number ?? 'Demande d’achat'}
           busy={saving}
           onClose={closeDialog}
           returnFocus={returnFocus}
@@ -541,13 +598,51 @@ export default function PurchaseRequests({
                   <p className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900">
                     Cette demande exprime un besoin interne. Elle ne constitue pas une commande et n’a aucun effet sur le stock.
                   </p>
-                  {user.role === 'Admin' && version.request.status_code === 'Draft' && (
+                  <div>
+                    <h3 className="mb-2 font-semibold">Historique des décisions</h3>
+                    {version.request.history.length === 0 ? <p>Aucune transition enregistrée.</p> :
+                      <ol className="divide-y divide-slate-200 rounded-xl border border-slate-200">
+                        {version.request.history.map(event => (
+                          <li key={event.purchase_request_status_history_id} className="p-3 text-sm">
+                            <p>{statusLabel(event.from_status_code)} → {statusLabel(event.to_status_code)}</p>
+                            <p>Par {event.actor_user_id} · {event.changed_at_utc} UTC</p>
+                            {event.reason && <p className="break-words">Motif : {event.reason}</p>}
+                          </li>
+                        ))}
+                      </ol>}
+                  </div>
+                  {!transitionAction && (
                     <div className="actions">
-                      <button type="button" disabled={!version.etag} onClick={beginEdit}>Modifier le brouillon</button>
+                      {canEdit && <button type="button" disabled={actionsBlocked} onClick={beginEdit}>
+                        {version.request.status_code === 'Rejected' ? 'Corriger la demande' : 'Modifier le brouillon'}
+                      </button>}
+                      {canSubmit && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('submit')}>Soumettre</button>}
+                      {canDecide && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('approve')}>Approuver</button>}
+                      {canDecide && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('reject')}>Rejeter</button>}
+                      {canCancel && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('cancel')}>Annuler</button>}
                     </div>
                   )}
-                  {user.role === 'Admin' && version.request.status_code === 'Draft' && !version.etag && (
-                    <p className="error" role="alert">ETag absent ou inaccessible : la modification est désactivée.</p>
+                  {transitionAction && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-4" role="group" aria-label="Confirmer la transition">
+                      <h3 ref={transitionHeading} tabIndex={-1} className="font-semibold">
+                        Confirmer : {actionLabels[transitionAction].toLowerCase()} cette demande ?
+                      </h3>
+                      {(transitionAction === 'reject' || transitionAction === 'cancel') && (
+                        <div>
+                          <label htmlFor="decision-reason">Motif {transitionAction === 'reject' ? '(obligatoire)' : '(facultatif)'}</label>
+                          <textarea id="decision-reason" className="w-full rounded-lg border border-slate-400 p-3"
+                            maxLength={500} value={transitionReason} disabled={saving || needsVerification || uncertain}
+                            onChange={event => setTransitionReason(event.target.value)} />
+                        </div>
+                      )}
+                      <div className="actions">
+                        <button type="button" disabled={actionsBlocked} onClick={() => void confirmTransition()}>Confirmer {actionLabels[transitionAction].toLowerCase()}</button>
+                        <button type="button" className="quiet" disabled={saving} onClick={() => { setTransitionAction(null); setTransitionReason('') }}>Retour</button>
+                      </div>
+                    </div>
+                  )}
+                  {!version.etag && (
+                    <p className="error" role="alert">ETag absent ou inaccessible : les actions sont désactivées.</p>
                   )}
                 </div>
               )
@@ -556,7 +651,7 @@ export default function PurchaseRequests({
             {(mode === 'create' || mode === 'edit') && draft && (
               <form className="space-y-3" onSubmit={submit} noValidate>
                 <p className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900">
-                  Brouillon uniquement. Le produit est demandé dans son unité de base ; aucune conversion ni opération de stock n’est effectuée.
+                  Le produit est demandé dans son unité de base ; aucune conversion ni opération de stock n’est effectuée.
                 </p>
                 <div>
                   <label htmlFor="purchase-request-reason">Motif (facultatif, 500 caractères maximum)</label>
@@ -694,7 +789,7 @@ export default function PurchaseRequests({
                     {mode === 'edit' && latestVersion && (
                       <p className="mt-2 text-sm text-amber-950">
                         Version relue : statut {statusLabel(latestVersion.request.status_code)}, {latestVersion.request.lines.length} ligne(s).
-                        {latestVersion.request.status_code !== 'Draft' && ' Elle n’est plus modifiable.'}
+                        {!editable(latestVersion.request.status_code) && ' Elle n’est plus modifiable.'}
                       </p>
                     )}
                   </div>
@@ -720,7 +815,9 @@ export default function PurchaseRequests({
             {actionError && mode === 'view' && <p className="error" role="alert">{actionError}</p>}
             {mode === 'view' && !detailLoading && version && (
               <div className="actions border-t border-slate-200 pt-3">
-                {selectedId && <button type="button" className="quiet" onClick={() => void readDetail(selectedId)}>Actualiser le détail</button>}
+                {selectedId && <button type="button" className="quiet" disabled={saving} onClick={() => void verifyLatest()}>
+                  {needsVerification || uncertain ? 'Relire le détail' : 'Actualiser le détail'}
+                </button>}
                 <button type="button" className="quiet" onClick={closeDialog}>Fermer</button>
               </div>
             )}

@@ -1582,7 +1582,20 @@ export type PurchaseRequest = Omit<PurchaseRequestSummary, 'line_count'> & {
   requested_by_user_id: string
   laboratory_id: string | null
   lines: PurchaseRequestLine[]
+  history: PurchaseRequestHistory[]
+  can_cancel: boolean
 }
+
+export type PurchaseRequestHistory = {
+  purchase_request_status_history_id: string
+  from_status_code: string
+  to_status_code: string
+  actor_user_id: string
+  changed_at_utc: string
+  reason: string | null
+}
+
+export type PurchaseRequestAction = 'submit' | 'approve' | 'reject' | 'cancel'
 
 export type PurchaseRequestsPage = {
   items: PurchaseRequestSummary[]
@@ -1626,7 +1639,7 @@ function parsePurchaseRequestSummary(value: unknown): PurchaseRequestSummary {
 function parsePurchaseRequest(value: unknown): PurchaseRequest {
   const code = 'invalid_purchase_request'
   const item = productObject(value, code)
-  if (!Array.isArray(item.lines)) throw new ApiError(500, code)
+  if (!Array.isArray(item.lines) || !Array.isArray(item.history)) throw new ApiError(500, code)
   const laboratoryId = item.laboratory_id === null ? null : productId(item.laboratory_id, code)!
   return {
     purchase_request_id: productId(item.purchase_request_id, code)!,
@@ -1637,7 +1650,19 @@ function parsePurchaseRequest(value: unknown): PurchaseRequest {
     needed_by_date: productNullableString(item.needed_by_date, code),
     laboratory_id: laboratoryId,
     reason: productNullableString(item.reason, code),
+    can_cancel: productBoolean(item.can_cancel, code),
     lines: item.lines.map(parsePurchaseRequestLine),
+    history: item.history.map(value => {
+      const event = productObject(value, code)
+      return {
+        purchase_request_status_history_id: productId(event.purchase_request_status_history_id, code)!,
+        from_status_code: productString(event.from_status_code, code),
+        to_status_code: productString(event.to_status_code, code),
+        actor_user_id: productString(event.actor_user_id, code),
+        changed_at_utc: productString(event.changed_at_utc, code),
+        reason: productNullableString(event.reason, code),
+      }
+    }),
   }
 }
 
@@ -1708,17 +1733,17 @@ function purchaseRequestWriteJson(fields: PurchaseRequestFields): string {
   return json
 }
 
-async function assertPurchaseRequestAdmin(userId: string): Promise<void> {
+async function assertPurchaseRequestActor(userId: string): Promise<void> {
   const current = await me()
   if (current.password_change_required) throw new ApiError(403, 'password_change_required')
-  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+  if (current.id !== userId) throw new ApiError(403, 'account_changed')
 }
 
 export async function createPurchaseRequest(
   fields: PurchaseRequestFields, userId: string,
 ): Promise<PurchaseRequestVersion> {
   return withAuthLock(async () => {
-    await assertPurchaseRequestAdmin(userId)
+    await assertPurchaseRequestActor(userId)
     const token = await csrf()
     return parsePurchaseRequestVersion(await request('', {
       method: 'POST',
@@ -1735,7 +1760,7 @@ export async function updatePurchaseRequest(
   userId: string,
 ): Promise<PurchaseRequestVersion> {
   return withAuthLock(async () => {
-    await assertPurchaseRequestAdmin(userId)
+    await assertPurchaseRequestActor(userId)
     if (!validBigintId(purchaseRequestId)) throw new ApiError(400, 'invalid_purchase_request_id')
     if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
     const token = await csrf()
@@ -1743,6 +1768,27 @@ export async function updatePurchaseRequest(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
       body: purchaseRequestWriteJson(fields),
+    }, 'purchase-requests'))
+  })
+}
+
+export async function transitionPurchaseRequest(
+  purchaseRequestId: string, action: PurchaseRequestAction, reason: string | null,
+  etag: string, userId: string,
+): Promise<PurchaseRequestVersion> {
+  return withAuthLock(async () => {
+    await assertPurchaseRequestActor(userId)
+    if (!validBigintId(purchaseRequestId)) throw new ApiError(400, 'invalid_purchase_request_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    if (reason !== null && (!reason.trim() || reason !== reason.trim() || reason.length > 500) ||
+        action === 'reject' && reason === null)
+      throw new ApiError(400, 'invalid_purchase_request_reason')
+    const token = await csrf()
+    const hasBody = action === 'reject' || action === 'cancel'
+    return parsePurchaseRequestVersion(await request(`${purchaseRequestId}/${action}`, {
+      method: 'POST',
+      headers: { 'X-CSRF-TOKEN': token, 'If-Match': etag, ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
+      ...(hasBody ? { body: JSON.stringify({ reason }) } : {}),
     }, 'purchase-requests'))
   })
 }

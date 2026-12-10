@@ -53,6 +53,12 @@ Les rotations sont regroupées dans un onglet et sérialisées avec les connexio
 
 Quand `/me` indique `password_change_required`, seule la modification personnelle et la déconnexion sont proposées. Le refresh peut répondre `403 password_change_required` et supprimer les cookies : si l'accès a expiré, se reconnecter pour effectuer le changement. Un changement réussi révoque toutes les sessions et exige une connexion ; il n'y a pas de restauration automatique. Le mot de passe doit compter au moins huit unités UTF-16, ne pas être composé uniquement d'espaces et ne pas dépasser 72 octets UTF-8 ; le serveur reste la source d'autorité.
 
+## Demandes d'achat
+
+Dans « Achats > Demandes d'achat », Admin et User créent leurs brouillons ; le demandeur ou un Admin peut modifier une demande brouillon ou rejetée. Le demandeur soumet ou resoumet, et seul Admin approuve ou rejette avec motif. Le demandeur peut annuler avant approbation ; Admin peut aussi annuler une demande approuvée sans commande associée. Le détail affiche les transitions enregistrées.
+
+Les formulaires et confirmations restent en dialogue. Les écritures et transitions utilisent CSRF et `If-Match` ; après une version périmée ou un résultat incertain, l'utilisateur relit explicitement le détail sans rejeu automatique. Les identifiants `bigint` et quantités `decimal(19,4)` sont conservés sans arrondi avec `lossless-json`. Aucune commande ni opération de stock n'est produite.
+
 ## Profil du laboratoire
 
 Après connexion ou restauration de session, le profil du laboratoire s'ouvre par défaut. Il est aussi accessible dans le groupe Organisation : `Admin` et `User` peuvent le consulter, seul `Admin` voit le formulaire. L'autorisation est toujours vérifiée par le serveur. Un profil absent conserve son état `404` et ses explications ; il demande une initialisation locale par `LabStock.Setup`, jamais une création publique.

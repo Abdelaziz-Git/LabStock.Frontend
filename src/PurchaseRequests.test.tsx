@@ -67,6 +67,8 @@ const request: PurchaseRequest = {
   ...summary,
   requested_by_user_id: admin.id,
   laboratory_id: '9007199254741001',
+  history: [],
+  can_cancel: true,
   lines: [{
     purchase_request_line_id: '9007199254741003',
     product_id: product.product_id,
@@ -104,19 +106,19 @@ beforeEach(() => {
 })
 
 describe('Demandes d’achat', () => {
-  it('permet la lecture et la recherche paginée à User sans action de création ou modification', async () => {
+  it('permet la lecture et la recherche paginée à User sans modification des demandes des autres', async () => {
     const user = userEvent.setup()
     const submitted = { ...summary, status_code: 'Submitted' }
     vi.spyOn(api, 'listPurchaseRequests').mockResolvedValue({
       items: [submitted], page: 1, page_size: 10, total_count: 11,
     })
     vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', {
-      ...request, status_code: 'Submitted',
+      ...request, status_code: 'Submitted', can_cancel: false,
     }))
     renderPage(regularUser)
 
     await screen.findByText(summary.request_number)
-    expect(screen.queryByRole('button', { name: 'Créer une demande' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Créer une demande' })).toBeInTheDocument()
     await user.type(screen.getByLabelText('Recherche'), 'DA-2026')
     await user.click(screen.getByRole('button', { name: 'Rechercher' }))
     await waitFor(() => expect(api.listPurchaseRequests).toHaveBeenLastCalledWith(1, 10, 'DA-2026', ''))
@@ -128,7 +130,9 @@ describe('Demandes d’achat', () => {
     expect(await screen.findAllByText('Soumise')).toHaveLength(3)
     expect(screen.getByText('Réactif DEMO')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Modifier le brouillon' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Créer une demande' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Annuler' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approuver' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Créer une demande' })).toBeInTheDocument()
     expect(screen.getByText(/ne constitue pas une commande/)).toBeInTheDocument()
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -167,6 +171,21 @@ describe('Demandes d’achat', () => {
     expect(screen.getByText('Cette demande exprime un besoin interne. Elle ne constitue pas une commande et n’a aucun effet sur le stock.')).toBeInTheDocument()
   })
 
+  it('conserve le brouillon et le focus du dialogue si la fermeture est refusée', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    renderPage(regularUser)
+    const create = await screen.findByRole('button', { name: 'Créer une demande' })
+    await user.click(create)
+    const reason = screen.getByLabelText('Motif (facultatif, 500 caractères maximum)')
+    expect(reason).toHaveFocus()
+    await user.type(reason, 'Ne pas perdre')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(reason).toHaveValue('Ne pas perdre')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
   it('garde une demande non Draft en lecture seule même pour Admin', async () => {
     const user = userEvent.setup()
     vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', {
@@ -178,6 +197,92 @@ describe('Demandes d’achat', () => {
     expect((await screen.findAllByText('Approuvée')).length).toBeGreaterThan(1)
     expect(screen.queryByRole('button', { name: 'Modifier le brouillon' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Soumettre' })).not.toBeInTheDocument()
+  })
+
+  it('ne propose pas l’annulation si le serveur la refuse à cause d’une commande associée', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', {
+      ...request, status_code: 'Approved', can_cancel: false,
+    }))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    await screen.findByText(/Aucune transition enregistrée/)
+    expect(screen.queryByRole('button', { name: 'Annuler' })).not.toBeInTheDocument()
+  })
+
+  it('propose la soumission et l’annulation de sa propre demande à User', async () => {
+    const user = userEvent.setup()
+    const ownRequest = { ...request, requested_by_user_id: regularUser.id }
+    vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', ownRequest))
+    vi.spyOn(api, 'transitionPurchaseRequest').mockResolvedValue(version('"BBBBBBBBBBB="', {
+      ...ownRequest, status_code: 'Submitted',
+    }))
+    renderPage(regularUser)
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    expect(await screen.findByRole('button', { name: 'Modifier le brouillon' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Annuler' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Approuver' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Soumettre' }))
+    expect(api.transitionPurchaseRequest).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Confirmer soumettre' }))
+    await waitFor(() => expect(api.transitionPurchaseRequest).toHaveBeenCalledWith(
+      summary.purchase_request_id, 'submit', null, '"AAAAAAAAAAA="', regularUser.id))
+  })
+
+  it('permet au demandeur de corriger et resoumettre une demande rejetée', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', {
+      ...request, requested_by_user_id: regularUser.id, status_code: 'Rejected',
+    }))
+    renderPage(regularUser)
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    expect(await screen.findByRole('button', { name: 'Soumettre' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Annuler' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Corriger la demande' }))
+    expect(screen.getByRole('dialog', { name: 'Modifier la demande' })).toBeInTheDocument()
+  })
+
+  it('impose un motif de rejet et affiche les décisions précédentes', async () => {
+    const user = userEvent.setup()
+    const submitted = { ...request, status_code: 'Submitted', history: [{
+      purchase_request_status_history_id: '9007199254741011',
+      from_status_code: 'Draft', to_status_code: 'Submitted',
+      actor_user_id: regularUser.id, changed_at_utc: '2026-06-01T12:00:00Z', reason: null,
+    }] }
+    vi.spyOn(api, 'getPurchaseRequest').mockResolvedValue(version('"AAAAAAAAAAA="', submitted))
+    vi.spyOn(api, 'transitionPurchaseRequest').mockResolvedValue(version('"BBBBBBBBBBB="', {
+      ...submitted, status_code: 'Rejected',
+    }))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    expect(await screen.findByText('Brouillon → Soumise')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Rejeter' }))
+    await user.click(screen.getByRole('button', { name: 'Confirmer rejeter' }))
+    expect(await screen.findByText('Un motif de rejet est obligatoire.')).toBeInTheDocument()
+    expect(api.transitionPurchaseRequest).not.toHaveBeenCalled()
+    await user.type(screen.getByLabelText('Motif (obligatoire)'), 'Informations manquantes')
+    await user.click(screen.getByRole('button', { name: 'Confirmer rejeter' }))
+    await waitFor(() => expect(api.transitionPurchaseRequest).toHaveBeenCalledWith(
+      summary.purchase_request_id, 'reject', 'Informations manquantes', '"AAAAAAAAAAA="', admin.id))
+  })
+
+  it('bloque toute nouvelle décision après résultat incertain jusqu’à la relecture explicite', async () => {
+    const user = userEvent.setup()
+    const submitted = { ...request, status_code: 'Submitted' }
+    vi.spyOn(api, 'getPurchaseRequest')
+      .mockResolvedValueOnce(version('"AAAAAAAAAAA="', submitted))
+      .mockResolvedValueOnce(version('"BBBBBBBBBBB="', { ...submitted, status_code: 'Approved' }))
+    vi.spyOn(api, 'transitionPurchaseRequest').mockRejectedValue(new api.ApiError(0))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    await user.click(await screen.findByRole('button', { name: 'Approuver' }))
+    await user.click(screen.getByRole('button', { name: 'Confirmer approuver' }))
+    expect(await screen.findByText(/Résultat incertain : relisez le détail/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmer approuver' })).toBeDisabled()
+    expect(api.transitionPurchaseRequest).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'Relire le détail' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Approuver' })).not.toBeInTheDocument())
+    expect(api.transitionPurchaseRequest).toHaveBeenCalledTimes(1)
   })
 
   it('conserve le brouillon après un 412 et exige une relecture explicite avant un nouvel ETag', async () => {
@@ -207,6 +312,27 @@ describe('Demandes d’achat', () => {
     await waitFor(() => expect(api.updatePurchaseRequest).toHaveBeenCalledTimes(2))
     expect(api.updatePurchaseRequest).toHaveBeenNthCalledWith(1, summary.purchase_request_id, expect.objectContaining({ reason: 'Motif modifié' }), '"AAAAAAAAAAA="', admin.id)
     expect(api.updatePurchaseRequest).toHaveBeenNthCalledWith(2, summary.purchase_request_id, expect.objectContaining({ reason: 'Motif modifié' }), '"BBBBBBBBBBB="', admin.id)
+  })
+
+  it('conserve le brouillon relu même si la dernière version est approuvée', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'getPurchaseRequest')
+      .mockResolvedValueOnce(version('"AAAAAAAAAAA="'))
+      .mockResolvedValueOnce(version('"BBBBBBBBBBB="', { ...request, status_code: 'Approved' }))
+    vi.spyOn(api, 'updatePurchaseRequest').mockRejectedValue(new api.ApiError(412, 'etag_mismatch'))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Consulter' }))
+    await user.click(await screen.findByRole('button', { name: 'Modifier le brouillon' }))
+    const reason = screen.getByLabelText('Motif (facultatif, 500 caractères maximum)')
+    await user.clear(reason)
+    await user.type(reason, 'Brouillon à conserver')
+    await user.click(screen.getByRole('button', { name: 'Enregistrer les modifications' }))
+    await screen.findByText(/La demande a changé depuis sa lecture/)
+    await user.click(screen.getByRole('button', { name: 'Relire le détail' }))
+    await user.click(await screen.findByRole('button', { name: 'Utiliser cet ETag avec mon brouillon' }))
+    expect(await screen.findByText(/Votre brouillon reste conservé/)).toBeInTheDocument()
+    expect(reason).toHaveValue('Brouillon à conserver')
+    expect(screen.getByRole('button', { name: 'Enregistrer les modifications' })).toBeDisabled()
   })
 
   it('ne rejoue pas automatiquement une création au résultat réseau incertain', async () => {

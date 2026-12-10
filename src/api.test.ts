@@ -17,6 +17,7 @@ import {
   normalizeProductQuantity,
   passwordValid,
   session,
+  transitionPurchaseRequest,
   updateProduct,
   updatePurchaseRequest,
   updateSupplierProduct,
@@ -305,11 +306,11 @@ describe('client API', () => {
     const requestJson = `{
       "purchase_request_id":${requestId},"request_number":"DA-20260601-${requestId}",
       "status_code":"Draft","requested_by_user_id":"admin-1","requested_at_utc":"2026-06-01T12:00:00Z",
-      "needed_by_date":null,"laboratory_id":9007199254741001,"reason":"Demande exacte",
+      "needed_by_date":null,"laboratory_id":9007199254741001,"reason":"Demande exacte","can_cancel":true,
       "lines":[{"purchase_request_line_id":${lineId},"product_id":${productId},
         "product_code":"LOSSLESS","product_name":"Produit exact","unit_of_measure_id":${unitId},
         "unit_code":"BOX","unit_name":"Boîte","requested_quantity":999999999999999.9999,
-        "justification":null}]
+        "justification":null}],"history":[]
     }`
     const listJson = `{"items":[{"purchase_request_id":${requestId},
       "request_number":"DA-20260601-${requestId}","status_code":"Draft",
@@ -368,6 +369,24 @@ describe('client API', () => {
       expect(call.init?.headers).toMatchObject({ 'X-CSRF-TOKEN': 'csrf-token' })
     }
     expect(writeCalls[1].init?.headers).toMatchObject({ 'If-Match': '"AAAAAAAAAAA="' })
+  })
+
+  it('ne rejoue pas une transition dont le résultat réseau est inconnu', async () => {
+    const writes: RequestInit[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/Auth/me')) return json(user)
+      if (url.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      if (url.endsWith('/api/purchase-requests/9007199254740999/reject')) {
+        writes.push(init!)
+        throw new TypeError('network')
+      }
+      return empty(500)
+    }))
+    await expect(transitionPurchaseRequest('9007199254740999', 'reject', 'Motif',
+      '"AAAAAAAAAAA="', user.id)).rejects.toMatchObject({ status: 0 })
+    expect(writes).toHaveLength(1)
+    expect(writes[0].headers).toMatchObject({ 'If-Match': '"AAAAAAAAAAA="', 'X-CSRF-TOKEN': 'csrf-token' })
+    expect(JSON.parse(String(writes[0].body))).toEqual({ reason: 'Motif' })
   })
 
   it('refuse une date impossible sans envoyer la création', async () => {
