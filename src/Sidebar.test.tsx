@@ -72,3 +72,10 @@ it('place Fournisseurs dans Organisation et garde l’accès au clavier en sideb
   fireEvent.click(mobileToggle)
   expect(screen.getByRole('button', { name: 'Fournisseurs' })).toBeInTheDocument()
 })
+
+it('ne présente pas une mutation comme une déconnexion en cours', () => {
+  render(<Sidebar role="Admin" page="suppliers" busy passwordOnly={false} onNavigate={vi.fn()} onLogout={vi.fn()} />)
+  const logout = screen.getByRole('button', { name: 'Déconnexion' })
+  expect(logout).toBeDisabled()
+  expect(logout).not.toHaveTextContent('Déconnexion en cours')
+})

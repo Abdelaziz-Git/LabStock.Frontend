@@ -3,11 +3,14 @@ import {
   ApiError,
   changePassword,
   compareProductQuantities,
+  createPurchaseRequest,
   createProduct,
   createSupplierProduct,
+  getPurchaseRequest,
   getSupplierProduct,
   getProduct,
   listProducts,
+  listPurchaseRequests,
   listSupplierProducts,
   login,
   logout,
@@ -15,9 +18,10 @@ import {
   passwordValid,
   session,
   updateProduct,
+  updatePurchaseRequest,
   updateSupplierProduct,
 } from './api'
-import type { SupplierProductCreateFields, SupplierProductFields } from './api'
+import type { PurchaseRequestFields, SupplierProductCreateFields, SupplierProductFields } from './api'
 
 const user = { id: '1', email: 'test@example.test', name: 'Test', role: 'User', password_change_required: false }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -291,5 +295,102 @@ describe('client API', () => {
     expect(createBody).toContain('"product_id":9007199254740995')
     expect(createBody).toContain('"purchase_unit_of_measure_id":9007199254740997')
     expect(createBody).toContain('"unit_price":999999999999999.9999')
+  })
+
+  it('conserve les identifiants bigint et decimal(19,4) des demandes et envoie If-Match/CSRF', async () => {
+    const requestId = '9007199254740999'
+    const productId = '9007199254740993'
+    const unitId = '9007199254740997'
+    const lineId = '9007199254741003'
+    const requestJson = `{
+      "purchase_request_id":${requestId},"request_number":"DA-20260601-${requestId}",
+      "status_code":"Draft","requested_by_user_id":"admin-1","requested_at_utc":"2026-06-01T12:00:00Z",
+      "needed_by_date":null,"laboratory_id":9007199254741001,"reason":"Demande exacte",
+      "lines":[{"purchase_request_line_id":${lineId},"product_id":${productId},
+        "product_code":"LOSSLESS","product_name":"Produit exact","unit_of_measure_id":${unitId},
+        "unit_code":"BOX","unit_name":"Boîte","requested_quantity":999999999999999.9999,
+        "justification":null}]
+    }`
+    const listJson = `{"items":[{"purchase_request_id":${requestId},
+      "request_number":"DA-20260601-${requestId}","status_code":"Draft",
+      "requested_at_utc":"2026-06-01T12:00:00Z","needed_by_date":null,
+      "reason":"Demande exacte","line_count":1}],"page":1,"page_size":10,"total_count":1}`
+    const calls: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/api/Auth/me')) return json({ ...user, role: 'Admin' })
+      if (parsed.pathname.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      if (parsed.pathname === '/api/purchase-requests' && init?.method === 'POST')
+        return rawJson(requestJson, '"BBBBBBBBBBB="', 201)
+      if (parsed.pathname === `/api/purchase-requests/${requestId}` && init?.method === 'PUT')
+        return rawJson(requestJson, '"CCCCCCCCCCC="')
+      if (parsed.pathname === `/api/purchase-requests/${requestId}`)
+        return rawJson(requestJson, '"AAAAAAAAAAA="')
+      if (parsed.pathname === '/api/purchase-requests')
+        return rawJson(listJson)
+      return empty(500)
+    }))
+
+    const page = await listPurchaseRequests(1, 10, 'exact')
+    expect(page.items[0].purchase_request_id).toBe(requestId)
+    expect(new URL(calls[0].url).pathname).toBe('/api/purchase-requests')
+    expect(new URL(calls[0].url).searchParams.get('search')).toBe('exact')
+
+    const current = await getPurchaseRequest(requestId)
+    expect(current.request.purchase_request_id).toBe(requestId)
+    expect(current.request.laboratory_id).toBe('9007199254741001')
+    expect(current.request.lines[0].purchase_request_line_id).toBe(lineId)
+    expect(current.request.lines[0].product_id).toBe(productId)
+    expect(current.request.lines[0].unit_of_measure_id).toBe(unitId)
+    expect(current.request.lines[0].requested_quantity).toBe('999999999999999.9999')
+
+    const fields: PurchaseRequestFields = {
+      reason: 'Demande exacte',
+      needed_by_date: null,
+      lines: [{
+        product_id: productId,
+        unit_of_measure_id: unitId,
+        requested_quantity: '999999999999999.9999',
+        justification: null,
+      }],
+    }
+    const created = await createPurchaseRequest(fields, user.id)
+    expect(created.etag).toBe('"BBBBBBBBBBB="')
+    const updated = await updatePurchaseRequest(requestId, fields, current.etag!, user.id)
+    expect(updated.etag).toBe('"CCCCCCCCCCC="')
+    const writeCalls = calls.filter(call => call.init?.method === 'POST' || call.init?.method === 'PUT')
+    for (const call of writeCalls) {
+      const body = String(call.init?.body)
+      expect(body).toContain(`"product_id":${productId}`)
+      expect(body).toContain(`"unit_of_measure_id":${unitId}`)
+      expect(body).toContain('"requested_quantity":999999999999999.9999')
+      expect(call.init?.headers).toMatchObject({ 'X-CSRF-TOKEN': 'csrf-token' })
+    }
+    expect(writeCalls[1].init?.headers).toMatchObject({ 'If-Match': '"AAAAAAAAAAA="' })
+  })
+
+  it('refuse une date impossible sans envoyer la création', async () => {
+    const writes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/Auth/me')) return json({ ...user, role: 'Admin' })
+      if (url.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      if (init?.method === 'POST') writes.push(url)
+      return empty()
+    }))
+    const invalidDate: PurchaseRequestFields = {
+      reason: null,
+      needed_by_date: '2026-02-31',
+      lines: [{
+        product_id: '1',
+        unit_of_measure_id: '2',
+        requested_quantity: '1',
+        justification: null,
+      }],
+    }
+    await expect(createPurchaseRequest(invalidDate, user.id)).rejects.toMatchObject({
+      status: 400, code: 'invalid_purchase_request',
+    })
+    expect(writes).toEqual([])
   })
 })

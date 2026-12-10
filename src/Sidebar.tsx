@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'products' | 'manufacturers'
+export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'products' | 'manufacturers' | 'purchase-requests'
 
 type Props = {
   role: string
@@ -11,7 +11,7 @@ type Props = {
   onLogout: () => void
 }
 
-type IconName = 'organisation' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'catalogue' | 'products' | 'manufacturers' | 'password' | 'logout'
+type IconName = 'organisation' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'catalogue' | 'products' | 'manufacturers' | 'purchases' | 'password' | 'logout'
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, string> = {
@@ -24,6 +24,7 @@ function Icon({ name }: { name: IconName }) {
     catalogue: 'M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
     products: 'M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zM12 22V12M3.29 7 12 12l8.71-5M7.5 4.27l9 5.15',
     manufacturers: 'M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2zM17 18h1M12 18h1M7 18h1',
+    purchases: 'M3 3h2l2.4 12.2a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 7H6M10 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2M18 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
     password: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
     logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   }
@@ -48,9 +49,11 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
     page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers',
   )
   const [catalogueOpen, setCatalogueOpen] = useState(page === 'products' || page === 'manufacturers')
+  const [purchasesOpen, setPurchasesOpen] = useState(page === 'purchase-requests')
   const mobileToggle = useRef<HTMLButtonElement>(null)
   const organizationActive = page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers'
   const catalogueActive = page === 'products' || page === 'manufacturers'
+  const purchasesActive = page === 'purchase-requests'
   const visibleItems = organizationItems.filter(item => item.page !== 'users' || role === 'Admin')
 
   useEffect(() => {
@@ -174,6 +177,39 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
             <span className="sidebar-link-label">Fabricants</span>
           </button>
         </div>
+        <button
+          type="button"
+          className={`sidebar-link organization-toggle${purchasesActive ? ' is-active' : ''}`}
+          aria-label="Achats"
+          aria-expanded={purchasesOpen}
+          aria-controls="purchases-submenu"
+          aria-current={purchasesActive ? 'location' : undefined}
+          disabled={busy}
+          title={collapsed ? 'Achats' : undefined}
+          onClick={() => setPurchasesOpen(value => !value)}
+        >
+          <Icon name="purchases" />
+          <span className="sidebar-link-label">Achats</span>
+          <span className="organization-indicator" aria-hidden="true">›</span>
+        </button>
+        <div id="purchases-submenu" className="organization-submenu" role="group" aria-label="Rubriques Achats" hidden={!purchasesOpen}>
+          <button
+            type="button"
+            className={`sidebar-link organization-child${purchasesActive ? ' is-active' : ''}`}
+            aria-label="Demandes d’achat"
+            aria-current={purchasesActive ? 'page' : undefined}
+            disabled={busy}
+            title={collapsed ? 'Demandes d’achat' : undefined}
+            onClick={() => {
+              setPurchasesOpen(true)
+              setMobileOpen(false)
+              onNavigate('purchase-requests')
+            }}
+          >
+            <Icon name="purchases" />
+            <span className="sidebar-link-label">Demandes d’achat</span>
+          </button>
+        </div>
       </>}
     </nav>
     <div className="sidebar-footer">
@@ -192,13 +228,13 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
       <button
         type="button"
         className="sidebar-logout"
-        aria-label={busy ? 'Déconnexion en cours…' : 'Déconnexion'}
+        aria-label="Déconnexion"
         title={collapsed ? 'Déconnexion' : undefined}
         disabled={busy}
         onClick={onLogout}
       >
         <Icon name="logout" />
-        <span className="sidebar-link-label">{busy ? 'Déconnexion en cours…' : 'Déconnexion'}</span>
+        <span className="sidebar-link-label">Déconnexion</span>
       </button>
     </div>
   </aside>

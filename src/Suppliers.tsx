@@ -335,7 +335,10 @@ export default function Suppliers({ user, onAuthFailure, onBusyChange, onPending
         : await updateSupplier(editorId, fields, etag!, user.id)
       const wasCreate = editorId === 'new'
       setSelected(saved)
-      if (wasCreate) setContacts([])
+      if (wasCreate) {
+        supplierSelectionId.current = saved.supplier.supplier_id
+        setContacts([])
+      }
       setEditorId(null)
       setFields(null)
       setDirty(false)

@@ -11,6 +11,7 @@ import { StorageLocationsPage } from './StorageLocations'
 import Users from './Users'
 import Warehouses from './Warehouses'
 import Suppliers from './Suppliers'
+import PurchaseRequests from './PurchaseRequests'
 
 type User = Awaited<ReturnType<typeof session>>
 
@@ -52,6 +53,7 @@ export default function App() {
   const pendingProductChangesRef = useRef(false)
   const pendingManufacturerChangesRef = useRef(false)
   const pendingSupplierChangesRef = useRef(false)
+  const pendingPurchaseRequestChangesRef = useRef(false)
   const passwordDraftRef = useRef(false)
   const [catalogueReferenceVersion, setCatalogueReferenceVersion] = useState(0)
 
@@ -70,9 +72,13 @@ export default function App() {
     pendingSupplierChangesRef.current = pending
     pendingScreenChangesRef.current = pending
   }, [])
+  const reportPurchaseRequestChanges = useCallback((pending: boolean) => {
+    pendingPurchaseRequestChangesRef.current = pending
+    pendingScreenChangesRef.current = pending
+  }, [])
   const hasPendingScreenChanges = () => pendingScreenChangesRef.current ||
     pendingProductChangesRef.current || pendingManufacturerChangesRef.current ||
-    pendingSupplierChangesRef.current ||
+    pendingSupplierChangesRef.current || pendingPurchaseRequestChangesRef.current ||
     (page === 'password' && Boolean(current || next || confirmation))
   const confirmLeavingScreen = () => !hasPendingScreenChanges() || window.confirm(
     'Quitter cet écran ? Tout contenu non enregistré ou résultat à vérifier présent ici sera perdu. Aucune mutation ne sera rejouée.',
@@ -87,6 +93,7 @@ export default function App() {
       }
     } else {
       if (page === 'suppliers') pendingSupplierChangesRef.current = false
+      if (page === 'purchase-requests') pendingPurchaseRequestChangesRef.current = false
       pendingScreenChangesRef.current = false
     }
     pendingScreenChangesRef.current = false
@@ -124,7 +131,8 @@ export default function App() {
   useEffect(() => {
     const preventLeavingDuringRequest = (event: BeforeUnloadEvent) => {
       if (!busyRef.current && !pendingScreenChangesRef.current && !pendingProductChangesRef.current &&
-          !pendingManufacturerChangesRef.current && !pendingSupplierChangesRef.current && !passwordDraftRef.current) return
+          !pendingManufacturerChangesRef.current && !pendingSupplierChangesRef.current &&
+          !pendingPurchaseRequestChangesRef.current && !passwordDraftRef.current) return
       event.preventDefault()
       event.returnValue = ''
     }
@@ -198,6 +206,7 @@ export default function App() {
     pendingProductChangesRef.current = false
     pendingManufacturerChangesRef.current = false
     pendingSupplierChangesRef.current = false
+    pendingPurchaseRequestChangesRef.current = false
   }
 
   const begin = () => { generation.current++; busyRef.current = true; setBusy(true); setError(''); setNotice('') }
@@ -280,6 +289,8 @@ export default function App() {
     begin()
     try {
       await changePassword(current, next)
+      clearPendingDrafts()
+      passwordDraftRef.current = false
       setUser(null); setCurrent(''); setNext(''); setConfirmation('')
       setNotice('Mot de passe modifié. Toutes les sessions ont été fermées ; reconnectez-vous.')
     } catch (e) {
@@ -331,9 +342,9 @@ export default function App() {
           <Sidebar role={user.role} page={mandatory ? 'password' : page} passwordOnly={mandatory} busy={busy} onNavigate={navigate} onLogout={onLogout} />
           <main className="content">
             {!mandatory && page !== 'laboratory' && <nav className="breadcrumb" aria-label="Fil d’Ariane">
-              <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : 'Organisation'}</span>
+              <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : page === 'purchase-requests' ? 'Achats' : 'Organisation'}</span>
               <span aria-hidden="true">/</span>
-              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : page === 'suppliers' ? 'Fournisseurs' : 'Entrepôts'}</span>
+              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : page === 'suppliers' ? 'Fournisseurs' : page === 'purchase-requests' ? 'Demandes d’achat' : 'Entrepôts'}</span>
             </nav>}
             {error && <p className="error" role="alert">{error}</p>}
             {notice && <p className="notice" role="status">{notice}</p>}
@@ -350,7 +361,7 @@ export default function App() {
                 <section hidden={page !== 'manufacturers'}>
                   <CatalogueManufacturers key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportManufacturerChanges} onManufacturerCreated={manufacturerCreated} />
                 </section>
-              </> : null}
+              </> : page === 'purchase-requests' ? <PurchaseRequests key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPurchaseRequestChanges} /> : null}
           </main>
         </div>
       )}

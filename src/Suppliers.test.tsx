@@ -320,6 +320,80 @@ it("ne rejoue pas automatiquement une création incertaine et conserve les champ
   expect(createRequests()).toHaveLength(1);
 });
 
+it("actualise les contacts après la création d’un fournisseur", async () => {
+  const createdSupplier = {
+    ...supplier,
+    supplier_id: 43,
+    supplier_code: "DEMO-NEW",
+    legal_name: "Nouveau fournisseur DEMO",
+  };
+  const contact = {
+    supplier_contact_id: 8,
+    supplier_id: 43,
+    name: "Contact DEMO",
+    role: "Validation",
+    email: null,
+    phone: null,
+    is_primary: true,
+    is_active: true,
+  };
+  let supplierCreated = false;
+  let contactCreated = false;
+  const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const method = init?.method ?? "GET";
+    if (url.pathname.endsWith("/me")) return json(user);
+    if (url.pathname.endsWith("/laboratory")) return empty(404);
+    if (url.pathname === "/api/Auth/csrf") return json({ token: "csrf-token" });
+    if (url.pathname === "/api/suppliers" && method === "POST") {
+      supplierCreated = true;
+      return json(createdSupplier, 201, { ETag: '"AAAAAAAAAAA="' });
+    }
+    if (url.pathname === "/api/suppliers")
+      return json({
+        items: supplierCreated ? [createdSupplier] : [],
+        page: 1,
+        page_size: 20,
+        total_count: Number(supplierCreated),
+      });
+    if (url.pathname === "/api/suppliers/43/products")
+      return json({ items: [], page: 1, page_size: 20, total_count: 0 });
+    if (url.pathname === "/api/suppliers/43/contacts" && method === "POST") {
+      contactCreated = true;
+      return json(contact, 201);
+    }
+    if (url.pathname === "/api/suppliers/43/contacts")
+      return json(contactCreated ? [contact] : []);
+    return empty(500);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<App />);
+  await screen.findByRole("heading", { name: "Profil du laboratoire" });
+  fireEvent.click(screen.getByRole("button", { name: "Fournisseurs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Créer un fournisseur" }));
+  fireEvent.change(screen.getByLabelText("Code fournisseur (obligatoire)"), {
+    target: { value: createdSupplier.supplier_code },
+  });
+  fireEvent.change(screen.getByLabelText("Raison sociale (obligatoire)"), {
+    target: { value: createdSupplier.legal_name },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Créer la fiche fournisseur" }));
+
+  const parentDialog = await screen.findByRole("dialog", { name: createdSupplier.legal_name });
+  fireEvent.click(within(parentDialog).getByRole("button", { name: "Ajouter un contact" }));
+  await screen.findByRole("dialog", { name: "Nouveau contact fournisseur" });
+  fireEvent.change(screen.getByLabelText("Nom du contact (obligatoire)"), {
+    target: { value: contact.name },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Créer le contact" }));
+
+  await waitFor(() => expect(contactCreated).toBe(true));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Nouveau contact fournisseur" })).not.toBeInTheDocument(),
+  );
+  expect(within(parentDialog).getByText(contact.name)).toBeInTheDocument();
+});
+
 it("garde la liste derrière le dialogue et conserve le fournisseur parent pour le formulaire de contact", async () => {
   const contact = {
     supplier_contact_id: 7,
@@ -358,12 +432,38 @@ it("garde la liste derrière le dialogue et conserve le fournisseur parent pour 
   const dialog = await screen.findByRole("dialog", { name: supplier.legal_name });
   expect(screen.getByRole("region", { name: /Liste des fournisseurs/ })).toBeInTheDocument();
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Ajouter un contact" }));
-  expect(
-    await screen.findByRole("dialog", { name: "Nouveau contact fournisseur" }),
-  ).toBeInTheDocument();
+  const addContactButton = within(dialog).getByRole("button", { name: "Ajouter un contact" });
+  fireEvent.click(addContactButton);
+  const contactPanel = await screen.findByRole("dialog", { name: "Nouveau contact fournisseur" });
+  expect(contactPanel).toHaveAttribute("aria-modal", "true");
   expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  const contactNameInput = screen.getByLabelText("Nom du contact (obligatoire)");
+  expect(contactNameInput).toHaveFocus();
+  fireEvent.keyDown(contactNameInput, { key: "Escape" });
+  await waitFor(() => expect(contactPanel).not.toBeInTheDocument());
+  await waitFor(() => expect(addContactButton).toHaveFocus());
+  fireEvent.click(addContactButton);
+  const reopenedContactPanel = await screen.findByRole("dialog", { name: "Nouveau contact fournisseur" });
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  fireEvent.click(within(reopenedContactPanel).getByRole("button", { name: "Créer le contact" }));
+  expect(within(reopenedContactPanel).getByRole("alert")).toHaveTextContent("Le nom est obligatoire");
+  expect(fetchMock.mock.calls.some(([, request]) => request?.method === "POST")).toBe(false);
   fireEvent.change(screen.getByLabelText("Nom du contact (obligatoire)"), {
+    target: { value: contact.name },
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.keyDown(screen.getByLabelText("Nom du contact (obligatoire)"), { key: "Escape" });
+  expect(reopenedContactPanel).toBeInTheDocument();
+  expect(dialog).toBeInTheDocument();
+  expect(screen.getByLabelText("Nom du contact (obligatoire)")).toHaveValue(contact.name);
+  confirm.mockReturnValue(true);
+  fireEvent.click(within(reopenedContactPanel).getByRole("button", { name: "Annuler" }));
+  await waitFor(() => expect(reopenedContactPanel).not.toBeInTheDocument());
+  expect(dialog).toBeInTheDocument();
+  fireEvent.click(addContactButton);
+  const newContactDialog = await screen.findByRole("dialog", { name: "Nouveau contact fournisseur" });
+  expect(within(newContactDialog).getByLabelText("Nom du contact (obligatoire)")).toHaveValue("");
+  fireEvent.change(within(newContactDialog).getByLabelText("Nom du contact (obligatoire)"), {
     target: { value: contact.name },
   });
   fireEvent.click(screen.getByRole("button", { name: "Créer le contact" }));
@@ -375,13 +475,88 @@ it("garde la liste derrière le dialogue et conserve le fournisseur parent pour 
         init?.method === "POST",
     );
   await waitFor(() => expect(contactCreateRequests()).toHaveLength(1));
-    await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
   expect(new Headers(contactCreateRequests()[0][1]?.headers).has("If-Match")).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Ajouter une référence" }));
-  expect(
-      await screen.findByRole("dialog", { name: "Nouvelle référence fournisseur" }),
-  ).toBeInTheDocument();
-    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  const addReferenceButton = screen.getByRole("button", { name: "Ajouter une référence" });
+  fireEvent.click(addReferenceButton);
+  const referenceDialog = await screen.findByRole("dialog", { name: "Nouvelle référence fournisseur" });
+  expect(referenceDialog).toHaveAttribute("aria-modal", "true");
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  const productSearch = within(referenceDialog).getByLabelText("Rechercher un produit actif");
+  expect(productSearch).toHaveFocus();
+  fireEvent.keyDown(productSearch, { key: "Escape" });
+  await waitFor(() => expect(referenceDialog).not.toBeInTheDocument());
+  await waitFor(() => expect(addReferenceButton).toHaveFocus());
+  expect(dialog).toBeInTheDocument();
+});
+
+it("modifie un contact dans un dialogue modal et conserve le brouillon en cas d’annulation refusée", async () => {
+  const contact = {
+    supplier_contact_id: 7,
+    supplier_id: 42,
+    name: "Camille Contact",
+    role: "Commercial",
+    email: null,
+    phone: null,
+    is_primary: false,
+    is_active: true,
+  };
+  const updatedContact = { ...contact, name: "Camille Modifiée" };
+  let saved = false;
+  const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/me")) return json(user);
+    if (url.pathname.endsWith("/laboratory")) return empty(404);
+    if (url.pathname === "/api/Auth/csrf") return json({ token: "csrf-token" });
+    if (url.pathname === "/api/suppliers")
+      return json({ items: [supplier], page: 1, page_size: 20, total_count: 1 });
+    if (url.pathname === "/api/suppliers/42")
+      return json(supplier, 200, { ETag: '"AAAAAAAAAAA="' });
+    if (url.pathname === "/api/suppliers/42/products")
+      return json({ items: [], page: 1, page_size: 20, total_count: 0 });
+    if (url.pathname === "/api/suppliers/42/contacts/7" && init?.method === "PATCH") {
+      saved = true;
+      return json(updatedContact);
+    }
+    if (url.pathname === "/api/suppliers/42/contacts")
+      return json([saved ? updatedContact : contact]);
+    return empty(500);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<App />);
+  await screen.findByRole("heading", { name: "Profil du laboratoire" });
+  fireEvent.click(screen.getByRole("button", { name: "Fournisseurs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Consulter" }));
+
+  const parentDialog = await screen.findByRole("dialog", { name: supplier.legal_name });
+  const contactRow = (await within(parentDialog).findByText(contact.name)).closest("li")!;
+  const editButton = within(contactRow).getByRole("button", { name: "Modifier" });
+  fireEvent.click(editButton);
+  const editDialog = await screen.findByRole("dialog", { name: "Modifier le contact fournisseur" });
+  expect(editDialog).toHaveAttribute("aria-modal", "true");
+  const nameInput = within(editDialog).getByLabelText("Nom du contact (obligatoire)");
+  expect(nameInput).toHaveValue(contact.name);
+  expect(nameInput).toHaveFocus();
+  expect(within(editDialog).getByLabelText("Contact actif")).toBeChecked();
+  fireEvent.keyDown(nameInput, { key: "Escape" });
+  await waitFor(() => expect(editDialog).not.toBeInTheDocument());
+  await waitFor(() => expect(editButton).toHaveFocus());
+
+  fireEvent.click(editButton);
+  const reopenedDialog = await screen.findByRole("dialog", { name: "Modifier le contact fournisseur" });
+  const reopenedName = within(reopenedDialog).getByLabelText("Nom du contact (obligatoire)");
+  fireEvent.change(reopenedName, { target: { value: updatedContact.name } });
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.keyDown(reopenedName, { key: "Escape" });
+  expect(reopenedDialog).toBeInTheDocument();
+  expect(reopenedName).toHaveValue(updatedContact.name);
+  expect(parentDialog).toBeInTheDocument();
+  fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Enregistrer le contact" }));
+  await waitFor(() => expect(reopenedDialog).not.toBeInTheDocument());
+  await within(parentDialog).findByText(updatedContact.name);
+  const patch = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
+  expect(patch).toBeDefined();
+  expect(JSON.parse(String(patch![1]?.body))).toEqual({ name: updatedContact.name });
 });
 
 it("ignore une fiche fournisseur reçue après la fermeture de son dialogue", async () => {
