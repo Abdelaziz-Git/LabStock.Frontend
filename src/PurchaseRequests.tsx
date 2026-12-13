@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent } from 'react'
 import {
   ApiError,
@@ -26,6 +26,9 @@ type Props = {
   onAuthFailure: (failure: ApiError) => Promise<User | null>
   onBusyChange: (busy: boolean) => void
   onPendingChangesChange: (pending: boolean) => void
+  onCreatePurchaseOrder?: (purchaseRequestId: string) => void
+  initialRequestId?: string | null
+  onInitialRequestHandled?: () => void
 }
 
 type DialogMode = 'view' | 'create' | 'edit' | null
@@ -111,6 +114,9 @@ export default function PurchaseRequests({
   onAuthFailure,
   onBusyChange,
   onPendingChangesChange,
+  onCreatePurchaseOrder,
+  initialRequestId = null,
+  onInitialRequestHandled,
 }: Props) {
   const [result, setResult] = useState<PageResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -142,6 +148,29 @@ export default function PurchaseRequests({
   const detailSequence = useRef(0)
   const mounted = useRef(false)
   const transitionHeading = useRef<HTMLHeadingElement>(null)
+  const handledInitialRequest = useRef<string | null>(null)
+
+  const readDetail = useCallback(async (requestId: string): Promise<PurchaseRequestVersion | null> => {
+    const requestSequence = ++detailSequence.current
+    setDetailLoading(true)
+    try {
+      const current = await getPurchaseRequest(requestId)
+      if (requestSequence !== detailSequence.current || !mounted.current) return null
+      setVersion(current)
+      setLatestVersion(current)
+      setActionError('')
+      return current
+    } catch (error) {
+      if (requestSequence !== detailSequence.current || !mounted.current) return null
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403))
+        await onAuthFailure(error)
+      if (requestSequence !== detailSequence.current || !mounted.current) return null
+      setActionError(readableError(error))
+      return null
+    } finally {
+      if (requestSequence === detailSequence.current && mounted.current) setDetailLoading(false)
+    }
+  }, [onAuthFailure])
 
   const changedDraft = useMemo(
     () => draft !== null && initialDraft !== null &&
@@ -177,6 +206,27 @@ export default function PurchaseRequests({
       onPendingChangesChange(false)
     }
   }, [onPendingChangesChange])
+
+  useEffect(() => {
+    if (!initialRequestId) {
+      handledInitialRequest.current = null
+      return
+    }
+    if (handledInitialRequest.current === initialRequestId) return
+    handledInitialRequest.current = initialRequestId
+    returnFocus.current = document.querySelector<HTMLElement>('#purchase-requests-title')
+    setSelectedId(initialRequestId)
+    setVersion(null)
+    setLatestVersion(null)
+    setMode('view')
+    setActionError('')
+    setTransitionAction(null)
+    setTransitionReason('')
+    setNeedsVerification(false)
+    setUncertain(false)
+    void readDetail(initialRequestId)
+    onInitialRequestHandled?.()
+  }, [initialRequestId, onInitialRequestHandled, readDetail])
 
   useEffect(() => {
     const pending = mode === 'create'
@@ -222,28 +272,6 @@ export default function PurchaseRequests({
     setNeedsVerification(false)
     setUncertain(false)
     await readDetail(requestId)
-  }
-
-  async function readDetail(requestId: string): Promise<PurchaseRequestVersion | null> {
-    const requestSequence = ++detailSequence.current
-    setDetailLoading(true)
-    try {
-      const current = await getPurchaseRequest(requestId)
-      if (requestSequence !== detailSequence.current || !mounted.current) return null
-      setVersion(current)
-      setLatestVersion(current)
-      setActionError('')
-      return current
-    } catch (error) {
-      if (requestSequence !== detailSequence.current || !mounted.current) return null
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403))
-        await onAuthFailure(error)
-      if (requestSequence !== detailSequence.current || !mounted.current) return null
-      setActionError(readableError(error))
-      return null
-    } finally {
-      if (requestSequence === detailSequence.current && mounted.current) setDetailLoading(false)
-    }
   }
 
   function openCreate(event: MouseEvent<HTMLButtonElement>) {
@@ -620,6 +648,15 @@ export default function PurchaseRequests({
                       {canDecide && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('approve')}>Approuver</button>}
                       {canDecide && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('reject')}>Rejeter</button>}
                       {canCancel && <button type="button" disabled={actionsBlocked} onClick={() => setTransitionAction('cancel')}>Annuler</button>}
+                      {user.role === 'Admin' &&
+                        (version.request.status_code === 'Approved' || version.request.status_code === 'Ordered') &&
+                        onCreatePurchaseOrder &&
+                        <button type="button" disabled={actionsBlocked}
+                          onClick={() => onCreatePurchaseOrder(version.request.purchase_request_id)}>
+                          {version.request.status_code === 'Ordered'
+                            ? 'Créer une commande de remplacement'
+                            : 'Créer une commande fournisseur'}
+                        </button>}
                     </div>
                   )}
                   {transitionAction && (

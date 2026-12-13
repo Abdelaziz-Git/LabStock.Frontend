@@ -13,12 +13,17 @@ export class ApiError extends Error {
   code: string
   detail: string
   errors: Record<string, string[]>
-  constructor(status: number, code = '', detail = '', errors: Record<string, string[]> = {}) {
+  blockingIssues: PurchaseOrderReadinessIssue[]
+  constructor(
+    status: number, code = '', detail = '', errors: Record<string, string[]> = {},
+    blockingIssues: PurchaseOrderReadinessIssue[] = [],
+  ) {
     super('La requête a échoué')
     this.status = status
     this.code = code
     this.detail = detail
     this.errors = errors
+    this.blockingIssues = blockingIssues
   }
 }
 
@@ -51,7 +56,12 @@ async function request(path: string, init: RequestInit = {}, scope = 'Auth'): Pr
     throw new ApiError(0)
   }
   if (!response.ok) {
-    let problem: { code?: string; detail?: string; errors?: Record<string, string[]> } = {}
+    let problem: {
+      code?: string
+      detail?: string
+      errors?: Record<string, string[]>
+      blocking_issues?: unknown
+    } = {}
     if (response.headers.get('content-type')?.includes('json')) {
       try {
         problem = await response.json()
@@ -59,7 +69,15 @@ async function request(path: string, init: RequestInit = {}, scope = 'Auth'): Pr
         // An invalid error body is still an HTTP error.
       }
     }
-    throw new ApiError(response.status, problem.code, problem.detail, problem.errors)
+    const blockingIssues = Array.isArray(problem.blocking_issues)
+      ? problem.blocking_issues.flatMap(value =>
+        typeof value === 'object' && value !== null &&
+          'code' in value && typeof value.code === 'string' &&
+          'message' in value && typeof value.message === 'string'
+          ? [{ code: value.code, message: value.message }]
+          : [])
+      : []
+    throw new ApiError(response.status, problem.code, problem.detail, problem.errors, blockingIssues)
   }
   return response
 }
@@ -1252,6 +1270,213 @@ export async function updateProduct(
   })
 }
 
+export type ProductCompositionLineWrite = {
+  component_product_id: string
+  quantity: string
+  unit_of_measure_id: string
+}
+
+export type ProductCompositionLine = ProductCompositionLineWrite & {
+  product_code: string
+  product_name: string
+  unit_code: string
+  unit_name: string
+}
+
+export type ProductCompositionVersionSummary = {
+  version_number: number
+  status_code: 'Draft' | 'Published'
+  is_current: boolean
+  created_at_utc: string
+  created_by_user_id: string
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+  published_at_utc: string | null
+  published_by_user_id: string | null
+}
+
+export type ProductCompositionCatalog = {
+  product_id: string
+  current_version_number: number | null
+  versions: ProductCompositionVersionSummary[]
+}
+
+export type ProductCompositionVersion = ProductCompositionVersionSummary & {
+  product_id: string
+  lines: ProductCompositionLine[]
+}
+
+export type ProductCompositionVersionWithEtag = {
+  version: ProductCompositionVersion
+  etag: string | null
+}
+
+const PRODUCT_COMPOSITION_QUANTITY_LIMIT = '99999999999.99999999'
+
+export function normalizeProductCompositionQuantity(input: string): string | null {
+  const decimal = input.replace(',', '.')
+  if (!/^\d+(?:\.\d{1,8})?$/.test(decimal)) return null
+  const [whole, fraction = ''] = decimal.split('.')
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '')
+  const normalized = fraction ? `${normalizedWhole}.${fraction}` : normalizedWhole
+  const scaled = (value: string) => {
+    const [integer, fractional = ''] = value.split('.')
+    return BigInt(integer) * 100000000n + BigInt((fractional + '00000000').slice(0, 8))
+  }
+  if (normalizedWhole.length > 11 || scaled(normalized) <= 0n ||
+      scaled(normalized) > scaled(PRODUCT_COMPOSITION_QUANTITY_LIMIT)) return null
+  return normalized
+}
+
+function compositionId(value: string): LosslessNumber {
+  if (!/^[1-9]\d{0,18}$/.test(value) ||
+      (value.length === 19 && value > '9223372036854775807')) throw new ApiError(400, 'invalid_composition')
+  return new LosslessNumber(value)
+}
+
+function parseProductCompositionSummary(value: unknown): ProductCompositionVersionSummary {
+  const code = 'invalid_product_compositions'
+  const item = productObject(value, code)
+  const status = productString(item.status_code, code)
+  if (status !== 'Draft' && status !== 'Published') throw new ApiError(500, code)
+  return {
+    version_number: productInteger(item.version_number, code),
+    status_code: status,
+    is_current: productBoolean(item.is_current, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productString(item.created_by_user_id, code),
+    updated_at_utc: productNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productNullableString(item.updated_by_user_id, code),
+    published_at_utc: productNullableString(item.published_at_utc, code),
+    published_by_user_id: productNullableString(item.published_by_user_id, code),
+  }
+}
+
+function parseProductCompositionCatalog(value: unknown): ProductCompositionCatalog {
+  const code = 'invalid_product_compositions'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.versions)) throw new ApiError(500, code)
+  const currentVersion = item.current_version_number === null
+    ? null
+    : productInteger(item.current_version_number, code)
+  return {
+    product_id: productId(item.product_id, code)!,
+    current_version_number: currentVersion,
+    versions: item.versions.map(parseProductCompositionSummary),
+  }
+}
+
+function parseProductCompositionVersion(value: unknown): ProductCompositionVersion {
+  const code = 'invalid_product_composition'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.lines)) throw new ApiError(500, code)
+  const summary = parseProductCompositionSummary(item)
+  return {
+    ...summary,
+    product_id: productId(item.product_id, code)!,
+    lines: item.lines.map(lineValue => {
+      const line = productObject(lineValue, code)
+      const quantity = line.quantity
+      if (!isLosslessNumber(quantity) ||
+          normalizeProductCompositionQuantity(quantity.toString()) === null)
+        throw new ApiError(500, code)
+      return {
+        component_product_id: productId(line.component_product_id, code)!,
+        product_code: productString(line.product_code, code),
+        product_name: productString(line.product_name, code),
+        quantity: quantity.toString(),
+        unit_of_measure_id: productId(line.unit_of_measure_id, code)!,
+        unit_code: productString(line.unit_code, code),
+        unit_name: productString(line.unit_name, code),
+      }
+    }),
+  }
+}
+
+async function parseProductCompositionVersionResponse(response: Response): Promise<ProductCompositionVersionWithEtag> {
+  const version = parseProductCompositionVersion(await losslessJson(response, 'invalid_product_composition'))
+  const header = response.headers.get('ETag')
+  return { version, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+function productCompositionWriteJson(lines: ProductCompositionLineWrite[]): string {
+  if (lines.length < 1 || lines.length > 100) throw new ApiError(400, 'invalid_composition')
+  const normalized = lines.map(line => {
+    const quantity = normalizeProductCompositionQuantity(line.quantity)
+    if (quantity === null) throw new ApiError(400, 'invalid_composition_quantity')
+    return {
+      component_product_id: compositionId(line.component_product_id),
+      quantity: new LosslessNumber(quantity),
+      unit_of_measure_id: compositionId(line.unit_of_measure_id),
+    }
+  })
+  const json = stringify({ lines: normalized })
+  if (!json) throw new ApiError(500, 'invalid_product_composition')
+  return json
+}
+
+export async function listProductCompositions(productId: string): Promise<ProductCompositionCatalog> {
+  const id = compositionId(productId).toString()
+  return parseProductCompositionCatalog(await losslessJson(
+    await request(`${id}/composition`, {}, 'products'), 'invalid_product_compositions'))
+}
+
+export async function getProductCompositionVersion(
+  productId: string, versionNumber: number,
+): Promise<ProductCompositionVersionWithEtag> {
+  if (!Number.isSafeInteger(versionNumber) || versionNumber <= 0) throw new ApiError(400, 'invalid_composition_version')
+  const id = compositionId(productId).toString()
+  return parseProductCompositionVersionResponse(await request(
+    `${id}/composition/${versionNumber}`, {}, 'products'))
+}
+
+export async function createProductCompositionDraft(
+  productId: string, lines: ProductCompositionLineWrite[], userId: string,
+): Promise<ProductCompositionVersionWithEtag> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    const token = await csrf()
+    const id = compositionId(productId).toString()
+    return parseProductCompositionVersionResponse(await request(`${id}/composition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: productCompositionWriteJson(lines),
+    }, 'products'))
+  })
+}
+
+export async function updateProductCompositionDraft(
+  productId: string, versionNumber: number, lines: ProductCompositionLineWrite[], etag: string, userId: string,
+): Promise<ProductCompositionVersionWithEtag> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    const token = await csrf()
+    const id = compositionId(productId).toString()
+    if (!Number.isSafeInteger(versionNumber) || versionNumber <= 0) throw new ApiError(400, 'invalid_composition_version')
+    return parseProductCompositionVersionResponse(await request(`${id}/composition/${versionNumber}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: productCompositionWriteJson(lines),
+    }, 'products'))
+  })
+}
+
+export async function publishProductComposition(
+  productId: string, versionNumber: number, etag: string, userId: string,
+): Promise<ProductCompositionVersionWithEtag> {
+  return withAuthLock(async () => {
+    await assertProductAdmin(userId)
+    const token = await csrf()
+    const id = compositionId(productId).toString()
+    if (!Number.isSafeInteger(versionNumber) || versionNumber <= 0) throw new ApiError(400, 'invalid_composition_version')
+    return parseProductCompositionVersionResponse(await request(
+      `${id}/composition/${versionNumber}/publish`, {
+        method: 'POST',
+        headers: { 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      }, 'products'))
+  })
+}
+
 export type ProductUnitConversion = {
   product_unit_conversion_id: string
   unit_of_measure_id: string
@@ -1790,5 +2015,1118 @@ export async function transitionPurchaseRequest(
       headers: { 'X-CSRF-TOKEN': token, 'If-Match': etag, ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
       ...(hasBody ? { body: JSON.stringify({ reason }) } : {}),
     }, 'purchase-requests'))
+  })
+}
+
+export type PurchaseOrderLineFields = {
+  purchase_request_line_id: string
+  supplier_product_id: string
+}
+
+export type PurchaseOrderCreateFields = {
+  purchase_request_id: string
+  supplier_id: string
+  expected_delivery_date: string | null
+  notes: string | null
+  lines: PurchaseOrderLineFields[]
+}
+
+export type PurchaseOrderUpdateFields = Omit<PurchaseOrderCreateFields, 'purchase_request_id'>
+
+export type PurchaseOrderCompositionComponent = {
+  component_product_id: string
+  product_code: string
+  product_name: string
+  quantity_per_kit: string
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+}
+
+export type PurchaseOrderComposition = {
+  product_id: string
+  product_code: string
+  product_name: string
+  version_number: number
+  published_at_utc: string
+  components: PurchaseOrderCompositionComponent[]
+}
+
+export type PurchaseOrderLine = {
+  purchase_order_line_id: string
+  purchase_request_line_id: string | null
+  product_id: string
+  product_code: string
+  product_name: string
+  requested_quantity: string | null
+  requested_unit_of_measure_id: string | null
+  requested_unit_code: string | null
+  requested_unit_name: string | null
+  supplier_product_id: string
+  supplier_product_code: string
+  ordered_quantity: string
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+  has_purchase_unit_snapshot: boolean
+  product_packaging_id_snapshot: string | null
+  packaging_code: string | null
+  packaging_name: string | null
+  has_packaging_snapshot: boolean
+  requested_base_units_per_unit: string | null
+  base_units_per_purchase_unit: string | null
+  unit_price: string
+  currency_code: string
+  standard_lead_time_days: number | null
+  minimum_order_quantity: string | null
+  line_total: string
+  has_composition_history: boolean
+  composition_snapshot: PurchaseOrderComposition | null
+  current_composition: PurchaseOrderComposition | null
+}
+
+export type PurchaseOrderSummary = {
+  purchase_order_id: string
+  order_number: string
+  supplier_id: string
+  supplier_name: string
+  purchase_request_id: string | null
+  request_number: string | null
+  status_code: string
+  expected_delivery_date: string | null
+  currency_code: string
+  line_count: number
+  total_amount: string
+  created_at_utc: string
+}
+
+export type PurchaseOrder = PurchaseOrderSummary & {
+  ordered_at_utc: string | null
+  notes: string | null
+  created_by_user_id: string
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+  status_history: PurchaseOrderStatusHistory[]
+  lines: PurchaseOrderLine[]
+}
+
+export type PurchaseOrderStatusHistory = {
+  purchase_order_status_history_id: string
+  from_status_code: string
+  to_status_code: string
+  actor_user_id: string
+  changed_at_utc: string
+  reason: string | null
+}
+
+export type PurchaseOrdersPage = {
+  items: PurchaseOrderSummary[]
+  page: number
+  page_size: number
+  total_count: number
+}
+
+export type PurchaseOrderVersion = { order: PurchaseOrder; etag: string | null }
+
+export type PurchaseOrderReadinessIssue = { code: string; message: string }
+
+export type PurchaseOrderReadinessLine = {
+  purchase_order_line_id: string
+  product_name: string
+  supplier_product_code: string
+  ordered_quantity: string
+  purchase_unit_code: string
+  purchase_unit_name: string
+  current_minimum_order_quantity: string | null
+  minimum_unit_code: string
+  minimum_source: string
+  snapshot_unit_price: string
+  snapshot_currency_code: string
+  current_offer_unit_price: string | null
+  current_offer_currency_code: string | null
+  current_offer_unit_code: string | null
+  current_packaging_code: string | null
+  blocking_issues: PurchaseOrderReadinessIssue[]
+}
+
+export type PurchaseOrderReadiness = {
+  is_ready: boolean
+  minimum_source: string
+  validity_check_date: string | null
+  validity_check_basis: string
+  blocking_issues: PurchaseOrderReadinessIssue[]
+  warnings: PurchaseOrderReadinessIssue[]
+  lines: PurchaseOrderReadinessLine[]
+}
+
+export type PurchaseOrderSourceLine = {
+  purchase_request_line_id: string
+  product_id: string
+  product_code: string
+  product_name: string
+  requested_quantity: string
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+  is_allocated: boolean
+}
+
+export type PurchaseOrderOffer = {
+  purchase_request_line_id: string
+  product_id: string
+  supplier_product_id: string
+  supplier_product_code: string
+  purchase_unit_of_measure_id: string
+  purchase_unit_code: string
+  purchase_unit_name: string
+  packaging_code: string | null
+  packaging_name: string | null
+  requested_base_units_per_unit: string | null
+  base_units_per_purchase_unit: string | null
+  ordered_quantity: string | null
+  unit_price: string | null
+  currency_code: string | null
+  standard_lead_time_days: number | null
+  minimum_order_quantity: string | null
+  block_reason: string | null
+  has_composition_history: boolean
+  current_composition: PurchaseOrderComposition | null
+}
+
+export type PurchaseOrderSource = {
+  purchase_request_id: string
+  request_number: string
+  status_code: string
+  supplier_id: string
+  supplier_name: string
+  lines: PurchaseOrderSourceLine[]
+  offers: PurchaseOrderOffer[]
+}
+
+function purchaseOrderDecimal(value: unknown, code: string, scale: number, nullable = false): string | null {
+  if (nullable && value === null) return null
+  if (!isLosslessNumber(value)) throw new ApiError(500, code)
+  const text = value.toString()
+  const pattern = new RegExp(`^(?:0|[1-9]\\d*)(?:\\.\\d{1,${scale}})?$`, 'u')
+  if (!pattern.test(text)) throw new ApiError(500, code)
+  const integer = text.split('.')[0]
+  const maximumIntegerDigits = 19 - scale
+  if (integer.length > maximumIntegerDigits) throw new ApiError(500, code)
+  if (integer.length === maximumIntegerDigits && integer > '9'.repeat(maximumIntegerDigits))
+    throw new ApiError(500, code)
+  return text
+}
+
+function purchaseOrderBoolean(value: unknown, code: string): boolean {
+  if (typeof value !== 'boolean') throw new ApiError(500, code)
+  return value
+}
+
+function parsePurchaseOrderComposition(value: unknown, code: string): PurchaseOrderComposition | null {
+  if (value === null) return null
+  const item = productObject(value, code)
+  if (!Array.isArray(item.components)) throw new ApiError(500, code)
+  return {
+    product_id: productId(item.product_id, code)!,
+    product_code: productString(item.product_code, code),
+    product_name: productString(item.product_name, code),
+    version_number: productInteger(item.version_number, code),
+    published_at_utc: productString(item.published_at_utc, code),
+    components: item.components.map(value => {
+      const component = productObject(value, code)
+      return {
+        component_product_id: productId(component.component_product_id, code)!,
+        product_code: productString(component.product_code, code),
+        product_name: productString(component.product_name, code),
+        quantity_per_kit: purchaseOrderDecimal(component.quantity_per_kit, code, 8)!,
+        unit_of_measure_id: productId(component.unit_of_measure_id, code)!,
+        unit_code: productString(component.unit_code, code),
+        unit_name: productString(component.unit_name, code),
+      }
+    }),
+  }
+}
+
+function parsePurchaseOrderLine(value: unknown): PurchaseOrderLine {
+  const code = 'invalid_purchase_order'
+  const item = productObject(value, code)
+  const leadTime = item.standard_lead_time_days
+  if (leadTime !== null && (!isLosslessNumber(leadTime) || !/^(0|[1-9]\d*)$/u.test(leadTime.toString())))
+    throw new ApiError(500, code)
+  const leadTimeNumber = leadTime === null ? null : Number(leadTime.toString())
+  if (leadTimeNumber !== null && !Number.isSafeInteger(leadTimeNumber)) throw new ApiError(500, code)
+  return {
+    purchase_order_line_id: productId(item.purchase_order_line_id, code)!,
+    purchase_request_line_id: productId(item.purchase_request_line_id, code, true),
+    product_id: productId(item.product_id, code)!,
+    product_code: productString(item.product_code, code),
+    product_name: productString(item.product_name, code),
+    requested_quantity: purchaseOrderDecimal(item.requested_quantity, code, 4, true),
+    requested_unit_of_measure_id: productId(item.requested_unit_of_measure_id, code, true),
+    requested_unit_code: productOrderNullableString(item.requested_unit_code, code),
+    requested_unit_name: productOrderNullableString(item.requested_unit_name, code),
+    supplier_product_id: productId(item.supplier_product_id, code)!,
+    supplier_product_code: productString(item.supplier_product_code, code),
+    ordered_quantity: purchaseOrderDecimal(item.ordered_quantity, code, 4)!,
+    unit_of_measure_id: productId(item.unit_of_measure_id, code)!,
+    unit_code: productString(item.unit_code, code),
+    unit_name: productString(item.unit_name, code),
+    has_purchase_unit_snapshot: purchaseOrderBoolean(item.has_purchase_unit_snapshot, code),
+    product_packaging_id_snapshot: productId(item.product_packaging_id_snapshot, code, true),
+    packaging_code: productOrderNullableString(item.packaging_code, code),
+    packaging_name: productOrderNullableString(item.packaging_name, code),
+    has_packaging_snapshot: purchaseOrderBoolean(item.has_packaging_snapshot, code),
+    requested_base_units_per_unit: purchaseOrderDecimal(item.requested_base_units_per_unit, code, 8, true),
+    base_units_per_purchase_unit: purchaseOrderDecimal(item.base_units_per_purchase_unit, code, 8, true),
+    unit_price: purchaseOrderDecimal(item.unit_price, code, 4)!,
+    currency_code: productString(item.currency_code, code),
+    standard_lead_time_days: leadTimeNumber,
+    minimum_order_quantity: purchaseOrderDecimal(item.minimum_order_quantity, code, 4, true),
+    line_total: productString(item.line_total, code),
+    has_composition_history: purchaseOrderBoolean(item.has_composition_history, code),
+    composition_snapshot: parsePurchaseOrderComposition(item.composition_snapshot, code),
+    current_composition: parsePurchaseOrderComposition(item.current_composition, code),
+  }
+}
+
+function parsePurchaseOrderReadinessIssue(value: unknown): PurchaseOrderReadinessIssue {
+  const code = 'invalid_purchase_order_readiness'
+  const item = productObject(value, code)
+  return {
+    code: productString(item.code, code),
+    message: productString(item.message, code),
+  }
+}
+
+function parsePurchaseOrderReadinessLine(value: unknown): PurchaseOrderReadinessLine {
+  const code = 'invalid_purchase_order_readiness'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.blocking_issues)) throw new ApiError(500, code)
+  return {
+    purchase_order_line_id: productId(item.purchase_order_line_id, code)!,
+    product_name: productString(item.product_name, code),
+    supplier_product_code: productString(item.supplier_product_code, code),
+    ordered_quantity: purchaseOrderDecimal(item.ordered_quantity, code, 4)!,
+    purchase_unit_code: productString(item.purchase_unit_code, code),
+    purchase_unit_name: productString(item.purchase_unit_name, code),
+    current_minimum_order_quantity: purchaseOrderDecimal(item.current_minimum_order_quantity, code, 4, true),
+    minimum_unit_code: productString(item.minimum_unit_code, code),
+    minimum_source: productString(item.minimum_source, code),
+    snapshot_unit_price: purchaseOrderDecimal(item.snapshot_unit_price, code, 4)!,
+    snapshot_currency_code: productString(item.snapshot_currency_code, code),
+    current_offer_unit_price: purchaseOrderDecimal(item.current_offer_unit_price, code, 4, true),
+    current_offer_currency_code: productOrderNullableString(item.current_offer_currency_code, code),
+    current_offer_unit_code: productOrderNullableString(item.current_offer_unit_code, code),
+    current_packaging_code: productOrderNullableString(item.current_packaging_code, code),
+    blocking_issues: item.blocking_issues.map(parsePurchaseOrderReadinessIssue),
+  }
+}
+
+function parsePurchaseOrderReadiness(value: unknown): PurchaseOrderReadiness {
+  const code = 'invalid_purchase_order_readiness'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.blocking_issues) || !Array.isArray(item.warnings) || !Array.isArray(item.lines))
+    throw new ApiError(500, code)
+  return {
+    is_ready: purchaseOrderBoolean(item.is_ready, code),
+    minimum_source: productString(item.minimum_source, code),
+    validity_check_date: productOrderNullableString(item.validity_check_date, code),
+    validity_check_basis: productString(item.validity_check_basis, code),
+    blocking_issues: item.blocking_issues.map(parsePurchaseOrderReadinessIssue),
+    warnings: item.warnings.map(parsePurchaseOrderReadinessIssue),
+    lines: item.lines.map(parsePurchaseOrderReadinessLine),
+  }
+}
+
+function productOrderNullableString(value: unknown, code: string): string | null {
+  if (value !== null && typeof value !== 'string') throw new ApiError(500, code)
+  return value
+}
+
+function parsePurchaseOrderSummary(value: unknown): PurchaseOrderSummary {
+  const code = 'invalid_purchase_orders'
+  const item = productObject(value, code)
+  return {
+    purchase_order_id: productId(item.purchase_order_id, code)!,
+    order_number: productString(item.order_number, code),
+    supplier_id: productId(item.supplier_id, code)!,
+    supplier_name: productString(item.supplier_name, code),
+    purchase_request_id: productId(item.purchase_request_id, code, true),
+    request_number: productOrderNullableString(item.request_number, code),
+    status_code: productString(item.status_code, code),
+    expected_delivery_date: productOrderNullableString(item.expected_delivery_date, code),
+    currency_code: productString(item.currency_code, code),
+    line_count: productInteger(item.line_count, code),
+    total_amount: productString(item.total_amount, code),
+    created_at_utc: productString(item.created_at_utc, code),
+  }
+}
+
+function parsePurchaseOrder(value: unknown): PurchaseOrder {
+  const code = 'invalid_purchase_order'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.lines) || !Array.isArray(item.status_history)) throw new ApiError(500, code)
+  const summary = parsePurchaseOrderSummary({ ...item, line_count: new LosslessNumber(String(item.lines.length)) })
+  return {
+    ...summary,
+    ordered_at_utc: productOrderNullableString(item.ordered_at_utc, code),
+    notes: productOrderNullableString(item.notes, code),
+    created_by_user_id: productString(item.created_by_user_id, code),
+    updated_at_utc: productOrderNullableString(item.updated_at_utc, code),
+    updated_by_user_id: productOrderNullableString(item.updated_by_user_id, code),
+    status_history: item.status_history.map(value => {
+      const history = productObject(value, code)
+      return {
+        purchase_order_status_history_id: productId(history.purchase_order_status_history_id, code)!,
+        from_status_code: productString(history.from_status_code, code),
+        to_status_code: productString(history.to_status_code, code),
+        actor_user_id: productString(history.actor_user_id, code),
+        changed_at_utc: productString(history.changed_at_utc, code),
+        reason: productOrderNullableString(history.reason, code),
+      }
+    }),
+    lines: item.lines.map(parsePurchaseOrderLine),
+  }
+}
+
+async function parsePurchaseOrderVersion(response: Response): Promise<PurchaseOrderVersion> {
+  const order = parsePurchaseOrder(await losslessJson(response, 'invalid_purchase_order'))
+  const header = response.headers.get('ETag')
+  return { order, etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null }
+}
+
+function parsePurchaseOrderSourceLine(value: unknown): PurchaseOrderSourceLine {
+  const code = 'invalid_purchase_order_source'
+  const item = productObject(value, code)
+  return {
+    purchase_request_line_id: productId(item.purchase_request_line_id, code)!,
+    product_id: productId(item.product_id, code)!,
+    product_code: productString(item.product_code, code),
+    product_name: productString(item.product_name, code),
+    requested_quantity: purchaseOrderDecimal(item.requested_quantity, code, 4)!,
+    unit_of_measure_id: productId(item.unit_of_measure_id, code)!,
+    unit_code: productString(item.unit_code, code),
+    unit_name: productString(item.unit_name, code),
+    is_allocated: purchaseOrderBoolean(item.is_allocated, code),
+  }
+}
+
+function parsePurchaseOrderOffer(value: unknown): PurchaseOrderOffer {
+  const code = 'invalid_purchase_order_source'
+  const item = productObject(value, code)
+  const leadTime = item.standard_lead_time_days
+  if (leadTime !== null && (!isLosslessNumber(leadTime) || !/^(0|[1-9]\d*)$/u.test(leadTime.toString())))
+    throw new ApiError(500, code)
+  const leadTimeNumber = leadTime === null ? null : Number(leadTime.toString())
+  if (leadTimeNumber !== null && !Number.isSafeInteger(leadTimeNumber)) throw new ApiError(500, code)
+  return {
+    purchase_request_line_id: productId(item.purchase_request_line_id, code)!,
+    product_id: productId(item.product_id, code)!,
+    supplier_product_id: productId(item.supplier_product_id, code)!,
+    supplier_product_code: productString(item.supplier_product_code, code),
+    purchase_unit_of_measure_id: productId(item.purchase_unit_of_measure_id, code)!,
+    purchase_unit_code: productString(item.purchase_unit_code, code),
+    purchase_unit_name: productString(item.purchase_unit_name, code),
+    packaging_code: productOrderNullableString(item.packaging_code, code),
+    packaging_name: productOrderNullableString(item.packaging_name, code),
+    requested_base_units_per_unit: purchaseOrderDecimal(item.requested_base_units_per_unit, code, 8, true),
+    base_units_per_purchase_unit: purchaseOrderDecimal(item.base_units_per_purchase_unit, code, 8, true),
+    ordered_quantity: purchaseOrderDecimal(item.ordered_quantity, code, 4, true),
+    unit_price: purchaseOrderDecimal(item.unit_price, code, 4, true),
+    currency_code: productOrderNullableString(item.currency_code, code),
+    standard_lead_time_days: leadTimeNumber,
+    minimum_order_quantity: purchaseOrderDecimal(item.minimum_order_quantity, code, 4, true),
+    block_reason: productOrderNullableString(item.block_reason, code),
+    has_composition_history: purchaseOrderBoolean(item.has_composition_history, code),
+    current_composition: parsePurchaseOrderComposition(item.current_composition, code),
+  }
+}
+
+export async function listPurchaseOrders(
+  page: number, pageSize: number, search: string, statusCode = '',
+): Promise<PurchaseOrdersPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), search })
+  if (statusCode) query.set('statusCode', statusCode)
+  const data = productObject(await losslessJson(
+    await request('', {}, `purchase-orders?${query}`), 'invalid_purchase_orders'),
+  'invalid_purchase_orders')
+  if (!Array.isArray(data.items)) throw new ApiError(500, 'invalid_purchase_orders')
+  return {
+    items: data.items.map(parsePurchaseOrderSummary),
+    page: productInteger(data.page, 'invalid_purchase_orders'),
+    page_size: productInteger(data.page_size, 'invalid_purchase_orders'),
+    total_count: productInteger(data.total_count, 'invalid_purchase_orders'),
+  }
+}
+
+export async function getPurchaseOrder(purchaseOrderId: string): Promise<PurchaseOrderVersion> {
+  if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+  return parsePurchaseOrderVersion(await request(purchaseOrderId, {}, 'purchase-orders'))
+}
+
+export async function getPurchaseOrderReadiness(purchaseOrderId: string): Promise<PurchaseOrderReadiness> {
+  if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+  return parsePurchaseOrderReadiness(await losslessJson(
+    await request(`${purchaseOrderId}/readiness`, {}, 'purchase-orders'),
+    'invalid_purchase_order_readiness'))
+}
+
+export async function getPurchaseOrderSource(
+  purchaseRequestId: string, supplierId: string,
+): Promise<PurchaseOrderSource> {
+  if (!validBigintId(purchaseRequestId) || !validBigintId(supplierId))
+    throw new ApiError(400, 'invalid_purchase_order_source')
+  const data = productObject(await losslessJson(
+    await request(`${purchaseRequestId}/suppliers/${supplierId}/offers`, {}, 'purchase-orders/requests'),
+    'invalid_purchase_order_source'), 'invalid_purchase_order_source')
+  if (!Array.isArray(data.lines) || !Array.isArray(data.offers)) throw new ApiError(500, 'invalid_purchase_order_source')
+  return {
+    purchase_request_id: productId(data.purchase_request_id, 'invalid_purchase_order_source')!,
+    request_number: productString(data.request_number, 'invalid_purchase_order_source'),
+    status_code: productString(data.status_code, 'invalid_purchase_order_source'),
+    supplier_id: productId(data.supplier_id, 'invalid_purchase_order_source')!,
+    supplier_name: productString(data.supplier_name, 'invalid_purchase_order_source'),
+    lines: data.lines.map(parsePurchaseOrderSourceLine),
+    offers: data.offers.map(parsePurchaseOrderOffer),
+  }
+}
+
+function purchaseOrderWriteJson(
+  fields: PurchaseOrderCreateFields | PurchaseOrderUpdateFields,
+): string {
+  const hasRequest = 'purchase_request_id' in fields
+  const validDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false
+    const parsed = new Date(`${value}T00:00:00Z`)
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+  }
+  if (!validBigintId(fields.supplier_id) ||
+      hasRequest && !validBigintId(fields.purchase_request_id) ||
+      fields.expected_delivery_date !== null && !validDate(fields.expected_delivery_date) ||
+      fields.notes !== null && (!fields.notes.trim() || fields.notes.length > 1000 || fields.notes !== fields.notes.trim()) ||
+      fields.lines.length < 1 || fields.lines.length > 50)
+    throw new ApiError(400, 'invalid_purchase_order')
+
+  const seen = new Set<string>()
+  const lines = fields.lines.map(line => {
+    if (!validBigintId(line.purchase_request_line_id) || !validBigintId(line.supplier_product_id) ||
+        seen.has(line.purchase_request_line_id))
+      throw new ApiError(400, 'invalid_purchase_order_line')
+    seen.add(line.purchase_request_line_id)
+    return {
+      purchase_request_line_id: new LosslessNumber(line.purchase_request_line_id),
+      supplier_product_id: new LosslessNumber(line.supplier_product_id),
+    }
+  })
+  const body: Record<string, unknown> = {
+    supplier_id: new LosslessNumber(fields.supplier_id),
+    expected_delivery_date: fields.expected_delivery_date,
+    notes: fields.notes,
+    lines,
+  }
+  if (hasRequest)
+    body.purchase_request_id = new LosslessNumber(fields.purchase_request_id)
+  const json = stringify(body)
+  if (!json) throw new ApiError(500, 'invalid_purchase_order')
+  return json
+}
+
+async function assertPurchaseOrderAdmin(userId: string): Promise<void> {
+  const current = await me()
+  if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+}
+
+export async function createPurchaseOrder(
+  fields: PurchaseOrderCreateFields, userId: string,
+): Promise<PurchaseOrderVersion> {
+  return withAuthLock(async () => {
+    await assertPurchaseOrderAdmin(userId)
+    const token = await csrf()
+    return parsePurchaseOrderVersion(await request('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body: purchaseOrderWriteJson(fields),
+    }, 'purchase-orders'))
+  })
+}
+
+export async function updatePurchaseOrder(
+  purchaseOrderId: string, fields: PurchaseOrderUpdateFields, etag: string, userId: string,
+): Promise<PurchaseOrderVersion> {
+  return withAuthLock(async () => {
+    await assertPurchaseOrderAdmin(userId)
+    if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    const token = await csrf()
+    return parsePurchaseOrderVersion(await request(purchaseOrderId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body: purchaseOrderWriteJson(fields),
+    }, 'purchase-orders'))
+  })
+}
+
+export async function submitPurchaseOrder(
+  purchaseOrderId: string, etag: string, userId: string,
+): Promise<PurchaseOrderVersion> {
+  return withAuthLock(async () => {
+    await assertPurchaseOrderAdmin(userId)
+    if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    const token = await csrf()
+    return parsePurchaseOrderVersion(await request(`${purchaseOrderId}/submit`, {
+      method: 'POST',
+      headers: { 'X-CSRF-TOKEN': token, 'If-Match': etag },
+    }, 'purchase-orders'))
+  })
+}
+
+export async function cancelPurchaseOrder(
+  purchaseOrderId: string, reason: string, etag: string, userId: string,
+): Promise<PurchaseOrderVersion> {
+  return withAuthLock(async () => {
+    await assertPurchaseOrderAdmin(userId)
+    if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    if (!reason.trim() || reason !== reason.trim() || reason.length > 500)
+      throw new ApiError(400, 'invalid_purchase_order_cancel_reason')
+    const token = await csrf()
+    return parsePurchaseOrderVersion(await request(`${purchaseOrderId}/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-TOKEN': token,
+        'If-Match': etag,
+      },
+      body: JSON.stringify({ reason }),
+    }, 'purchase-orders'))
+  })
+}
+
+export type ReceiptPreparationComponentFields = {
+  component_product_id: string
+  declared_lot_number_override: string | null
+  declared_expiration_date_override: string | null
+}
+
+export type ReceiptPreparationGroupFields = {
+  group_key: string
+  is_active: boolean
+  conforming_quantity: string
+  quarantined_quantity: string
+  rejected_quantity: string
+  group_condition_code: 'Intact' | 'Damaged' | null
+  declared_lot_number: string | null
+  declared_expiration_date: string | null
+  intended_location_label: string | null
+  quality_description: string | null
+  components: ReceiptPreparationComponentFields[]
+}
+
+export type ReceiptPreparationLineFields = {
+  purchase_order_line_id: string
+  groups: ReceiptPreparationGroupFields[]
+}
+
+export type ReceiptPreparationTicketFields = {
+  issue_idempotency_key: string
+  group_key: string
+  component_product_id: string | null
+  description: string
+}
+
+export type ReceiptPreparationWriteFields = {
+  package_temperature_c: string | null
+  package_condition_code: 'Intact' | 'Damaged'
+  supplier_delivery_reference: string | null
+  lines: ReceiptPreparationLineFields[]
+  tickets: ReceiptPreparationTicketFields[]
+}
+
+export type ReceiptPreparationComponent = {
+  component_product_id: string
+  product_code: string
+  product_name: string
+  quantity_per_kit: string
+  unit_of_measure_id: string
+  unit_code: string
+  unit_name: string
+  declared_lot_number_override: string | null
+  declared_expiration_date_override: string | null
+  effective_lot_number: string | null
+  lot_number_source: 'Declared' | 'Inherited' | 'Unspecified'
+  effective_expiration_date: string | null
+  expiration_date_source: 'Declared' | 'Inherited' | 'Unspecified'
+}
+
+export type ReceiptPreparationGroup = {
+  receipt_preparation_line_id: string
+  group_key: string
+  group_revision_number: number
+  is_current: boolean
+  is_active: boolean
+  prepared_quantity: string
+  conforming_quantity: string
+  quarantined_quantity: string
+  rejected_quantity: string
+  group_condition_code: 'Intact' | 'Damaged' | null
+  declared_lot_number: string | null
+  declared_expiration_date: string | null
+  intended_location_label: string | null
+  quality_description: string | null
+  components: ReceiptPreparationComponent[]
+  components_not_representable_in_future_stock: string[]
+}
+
+export type ReceiptPreparationLine = {
+  purchase_order_line_id: string
+  groups: ReceiptPreparationGroup[]
+}
+
+export type SupplierNonconformityTicket = {
+  supplier_nonconformity_ticket_id: string
+  ticket_number: string
+  purchase_order_line_id: string
+  group_key: string
+  group_revision_number: number
+  component_product_id: string | null
+  description: string
+  status_code: string
+  created_at_utc: string
+  created_by_user_id: string
+}
+
+export type ReceiptPreparation = {
+  receipt_preparation_id: string
+  purchase_order_id: string
+  supplier_id: string
+  status_code: 'Draft' | 'Abandoned'
+  package_temperature_c: string | null
+  package_condition_code: 'Intact' | 'Damaged'
+  supplier_delivery_reference: string | null
+  created_at_utc: string
+  created_by_user_id: string
+  updated_at_utc: string | null
+  updated_by_user_id: string | null
+  abandoned_at_utc: string | null
+  abandoned_by_user_id: string | null
+  abandon_reason: string | null
+  lines: ReceiptPreparationLine[]
+  tickets: SupplierNonconformityTicket[]
+}
+
+export type ReceiptPreparationSummary = {
+  receipt_preparation_id: string
+  purchase_order_id: string
+  order_number: string
+  supplier_name: string
+  status_code: 'Draft' | 'Abandoned'
+  created_at_utc: string
+  created_by_user_id: string
+  updated_at_utc: string | null
+  line_count: number
+  group_count: number
+  ticket_count: number
+}
+
+export type ReceiptPreparationVersion = {
+  preparation: ReceiptPreparation
+  etag: string | null
+}
+
+export type ReceiptPreparationsPage = {
+  items: ReceiptPreparationSummary[]
+  page: number
+  page_size: number
+  total_count: number
+}
+
+export type ReceiptPreparationBarcodeLookup = {
+  match_status: 'Matched' | 'Ambiguous' | 'NotFound' | 'SnapshotUnavailable'
+  purchase_order_line_id: string | null
+  product_name: string | null
+}
+
+function preparationNullableString(value: unknown, code: string): string | null {
+  if (value !== null && typeof value !== 'string') throw new ApiError(500, code)
+  return value
+}
+
+function preparationDecimal(
+  value: unknown, code: string, scale: number, integerDigits: number,
+  nullable = false, signed = false,
+): string | null {
+  if (nullable && value === null) return null
+  if (!isLosslessNumber(value)) throw new ApiError(500, code)
+  const text = value.toString()
+  const magnitude = signed ? text.replace(/^-/, '') : text
+  const pattern = new RegExp(`^(?:0|[1-9]\\d*)(?:\\.\\d{1,${scale}})?$`, 'u')
+  if ((!signed && text.startsWith('-')) || !pattern.test(magnitude) ||
+      magnitude.split('.')[0].length > integerDigits)
+    throw new ApiError(500, code)
+  return text
+}
+
+function parseReceiptPreparationComponent(value: unknown): ReceiptPreparationComponent {
+  const code = 'invalid_receipt_preparation'
+  const component = productObject(value, code)
+  const lotSource = component.lot_number_source
+  const expirationSource = component.expiration_date_source
+  if ((lotSource !== 'Declared' && lotSource !== 'Inherited' && lotSource !== 'Unspecified') ||
+      (expirationSource !== 'Declared' && expirationSource !== 'Inherited' && expirationSource !== 'Unspecified'))
+    throw new ApiError(500, code)
+  return {
+    component_product_id: productId(component.component_product_id, code)!,
+    product_code: productString(component.product_code, code),
+    product_name: productString(component.product_name, code),
+    quantity_per_kit: preparationDecimal(component.quantity_per_kit, code, 8, 11)!,
+    unit_of_measure_id: productId(component.unit_of_measure_id, code)!,
+    unit_code: productString(component.unit_code, code),
+    unit_name: productString(component.unit_name, code),
+    declared_lot_number_override: preparationNullableString(component.declared_lot_number_override, code),
+    declared_expiration_date_override: preparationNullableString(component.declared_expiration_date_override, code),
+    effective_lot_number: preparationNullableString(component.effective_lot_number, code),
+    lot_number_source: lotSource,
+    effective_expiration_date: preparationNullableString(component.effective_expiration_date, code),
+    expiration_date_source: expirationSource,
+  }
+}
+
+function parseReceiptPreparationGroup(value: unknown): ReceiptPreparationGroup {
+  const code = 'invalid_receipt_preparation'
+  const item = productObject(value, code)
+  const revision = productInteger(item.group_revision_number, code)
+  if (!Array.isArray(item.components) ||
+      !Array.isArray(item.components_not_representable_in_future_stock) ||
+      typeof item.is_current !== 'boolean' || typeof item.is_active !== 'boolean' ||
+      revision < 1 ||
+      item.group_condition_code !== null &&
+        item.group_condition_code !== 'Intact' && item.group_condition_code !== 'Damaged')
+    throw new ApiError(500, code)
+  return {
+    receipt_preparation_line_id: productId(item.receipt_preparation_line_id, code)!,
+    group_key: productString(item.group_key, code),
+    group_revision_number: revision,
+    is_current: item.is_current,
+    is_active: item.is_active,
+    prepared_quantity: preparationDecimal(item.prepared_quantity, code, 4, 15)!,
+    conforming_quantity: preparationDecimal(item.conforming_quantity, code, 4, 15)!,
+    quarantined_quantity: preparationDecimal(item.quarantined_quantity, code, 4, 15)!,
+    rejected_quantity: preparationDecimal(item.rejected_quantity, code, 4, 15)!,
+    group_condition_code: item.group_condition_code,
+    declared_lot_number: preparationNullableString(item.declared_lot_number, code),
+    declared_expiration_date: preparationNullableString(item.declared_expiration_date, code),
+    intended_location_label: preparationNullableString(item.intended_location_label, code),
+    quality_description: preparationNullableString(item.quality_description, code),
+    components: item.components.map(parseReceiptPreparationComponent),
+    components_not_representable_in_future_stock:
+      item.components_not_representable_in_future_stock.map(value => productId(value, code)!),
+  }
+}
+
+function parseReceiptPreparationLine(value: unknown): ReceiptPreparationLine {
+  const code = 'invalid_receipt_preparation'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.groups)) throw new ApiError(500, code)
+  return {
+    purchase_order_line_id: productId(item.purchase_order_line_id, code)!,
+    groups: item.groups.map(parseReceiptPreparationGroup),
+  }
+}
+
+function parseReceiptPreparation(value: unknown): ReceiptPreparation {
+  const code = 'invalid_receipt_preparation'
+  const item = productObject(value, code)
+  if (!Array.isArray(item.lines) || !Array.isArray(item.tickets))
+    throw new ApiError(500, code)
+  if (item.status_code !== 'Draft' && item.status_code !== 'Abandoned')
+    throw new ApiError(500, code)
+  if (item.package_condition_code !== 'Intact' && item.package_condition_code !== 'Damaged')
+    throw new ApiError(500, code)
+  return {
+    receipt_preparation_id: productId(item.receipt_preparation_id, code)!,
+    purchase_order_id: productId(item.purchase_order_id, code)!,
+    supplier_id: productId(item.supplier_id, code)!,
+    status_code: item.status_code,
+    package_temperature_c: preparationDecimal(item.package_temperature_c, code, 2, 4, true, true),
+    package_condition_code: item.package_condition_code,
+    supplier_delivery_reference: preparationNullableString(item.supplier_delivery_reference, code),
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productString(item.created_by_user_id, code),
+    updated_at_utc: preparationNullableString(item.updated_at_utc, code),
+    updated_by_user_id: preparationNullableString(item.updated_by_user_id, code),
+    abandoned_at_utc: preparationNullableString(item.abandoned_at_utc, code),
+    abandoned_by_user_id: preparationNullableString(item.abandoned_by_user_id, code),
+    abandon_reason: preparationNullableString(item.abandon_reason, code),
+    lines: item.lines.map(parseReceiptPreparationLine),
+    tickets: item.tickets.map(value => {
+      const ticket = productObject(value, code)
+      return {
+        supplier_nonconformity_ticket_id: productId(ticket.supplier_nonconformity_ticket_id, code)!,
+        ticket_number: productString(ticket.ticket_number, code),
+        purchase_order_line_id: productId(ticket.purchase_order_line_id, code)!,
+        group_key: productString(ticket.group_key, code),
+        group_revision_number: productInteger(ticket.group_revision_number, code),
+        component_product_id: productId(ticket.component_product_id, code, true),
+        description: productString(ticket.description, code),
+        status_code: productString(ticket.status_code, code),
+        created_at_utc: productString(ticket.created_at_utc, code),
+        created_by_user_id: productString(ticket.created_by_user_id, code),
+      }
+    }),
+  }
+}
+
+function parseReceiptPreparationSummary(value: unknown): ReceiptPreparationSummary {
+  const code = 'invalid_receipt_preparations'
+  const item = productObject(value, code)
+  if (item.status_code !== 'Draft' && item.status_code !== 'Abandoned')
+    throw new ApiError(500, code)
+  return {
+    receipt_preparation_id: productId(item.receipt_preparation_id, code)!,
+    purchase_order_id: productId(item.purchase_order_id, code)!,
+    order_number: productString(item.order_number, code),
+    supplier_name: productString(item.supplier_name, code),
+    status_code: item.status_code,
+    created_at_utc: productString(item.created_at_utc, code),
+    created_by_user_id: productString(item.created_by_user_id, code),
+    updated_at_utc: preparationNullableString(item.updated_at_utc, code),
+    line_count: productInteger(item.line_count, code),
+    group_count: productInteger(item.group_count, code),
+    ticket_count: productInteger(item.ticket_count, code),
+  }
+}
+
+async function parseReceiptPreparationVersion(response: Response): Promise<ReceiptPreparationVersion> {
+  const preparation = parseReceiptPreparation(await losslessJson(response, 'invalid_receipt_preparation'))
+  const header = response.headers.get('ETag')
+  return {
+    preparation,
+    etag: header && /^"[A-Za-z0-9+/]{11}="$/.test(header) ? header : null,
+  }
+}
+
+export async function listReceiptPreparations(
+  page: number, pageSize: number,
+): Promise<ReceiptPreparationsPage> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  const data = productObject(await losslessJson(
+    await request(`?${query}`, {}, 'receipt-preparations'), 'invalid_receipt_preparations'),
+  'invalid_receipt_preparations')
+  if (!Array.isArray(data.items)) throw new ApiError(500, 'invalid_receipt_preparations')
+  return {
+    items: data.items.map(parseReceiptPreparationSummary),
+    page: productInteger(data.page, 'invalid_receipt_preparations'),
+    page_size: productInteger(data.page_size, 'invalid_receipt_preparations'),
+    total_count: productInteger(data.total_count, 'invalid_receipt_preparations'),
+  }
+}
+
+export async function getReceiptPreparation(receiptPreparationId: string): Promise<ReceiptPreparationVersion> {
+  if (!validBigintId(receiptPreparationId)) throw new ApiError(400, 'invalid_receipt_preparation_id')
+  return parseReceiptPreparationVersion(await request(receiptPreparationId, {}, 'receipt-preparations'))
+}
+
+export async function findReceiptPreparationBarcode(
+  purchaseOrderId: string, barcode: string,
+): Promise<ReceiptPreparationBarcodeLookup> {
+  if (!validBigintId(purchaseOrderId) || !barcode.trim() || barcode.length > 80)
+    throw new ApiError(400, 'invalid_receipt_preparation_barcode')
+  const query = new URLSearchParams({ barcode })
+  const item = productObject(await losslessJson(
+    await request(`orders/${purchaseOrderId}/barcode?${query}`, {}, 'receipt-preparations'),
+    'invalid_receipt_preparation_barcode'),
+  'invalid_receipt_preparation_barcode')
+  const status = item.match_status
+  if (status !== 'Matched' && status !== 'Ambiguous' && status !== 'NotFound' &&
+      status !== 'SnapshotUnavailable')
+    throw new ApiError(500, 'invalid_receipt_preparation_barcode')
+  const lineId = productId(item.purchase_order_line_id, 'invalid_receipt_preparation_barcode', true)
+  const productName = preparationNullableString(item.product_name, 'invalid_receipt_preparation_barcode')
+  if ((status === 'Matched') !== (lineId !== null && productName !== null))
+    throw new ApiError(500, 'invalid_receipt_preparation_barcode')
+  return { match_status: status, purchase_order_line_id: lineId, product_name: productName }
+}
+
+function receiptPreparationWriteJson(fields: ReceiptPreparationWriteFields): string {
+  const number = (value: string, scale: number, integerDigits: number): LosslessNumber => {
+    if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value) ||
+        value.split('.')[0].length > integerDigits ||
+        (value.split('.')[1]?.length ?? 0) > scale)
+      throw new ApiError(400, 'invalid_receipt_preparation_quantity')
+    return new LosslessNumber(value)
+  }
+  let temperature: LosslessNumber | null = null
+  if (fields.package_temperature_c !== null) {
+    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(fields.package_temperature_c) ||
+        fields.package_temperature_c.replace('-', '').split('.')[0].length > 4 ||
+        (fields.package_temperature_c.split('.')[1]?.length ?? 0) > 2)
+      throw new ApiError(400, 'invalid_receipt_preparation_temperature')
+    temperature = new LosslessNumber(fields.package_temperature_c)
+  }
+  if (fields.package_condition_code !== 'Intact' && fields.package_condition_code !== 'Damaged')
+    throw new ApiError(400, 'invalid_receipt_preparation')
+  if (fields.supplier_delivery_reference !== null &&
+      (!fields.supplier_delivery_reference.trim() || fields.supplier_delivery_reference.length > 120 ||
+       fields.supplier_delivery_reference !== fields.supplier_delivery_reference.trim()))
+    throw new ApiError(400, 'invalid_receipt_preparation')
+  if (fields.lines.length < 1 || fields.lines.length > 100 || fields.tickets.length > 100)
+    throw new ApiError(400, 'invalid_receipt_preparation')
+  const lineIds = new Set<string>()
+  const groupKeys = new Set<string>()
+  const groupInfo = new Map<string, { lineId: string; active: boolean; componentIds: Set<string> }>()
+  let groupCount = 0
+  const lines = fields.lines.map(line => {
+    if (!validBigintId(line.purchase_order_line_id) || lineIds.has(line.purchase_order_line_id))
+      throw new ApiError(400, 'invalid_receipt_preparation_line')
+    lineIds.add(line.purchase_order_line_id)
+    if (line.groups.length < 1 || line.groups.length > 100)
+      throw new ApiError(400, 'invalid_receipt_preparation_group')
+    const groups = line.groups.map(group => {
+      groupCount++
+      if (groupCount > 100 ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(group.group_key) ||
+          groupKeys.has(group.group_key) || typeof group.is_active !== 'boolean')
+        throw new ApiError(400, 'invalid_receipt_preparation_group')
+      groupKeys.add(group.group_key)
+      if (group.declared_expiration_date !== null &&
+          !/^\d{4}-\d{2}-\d{2}$/u.test(group.declared_expiration_date) ||
+          group.group_condition_code !== null &&
+            group.group_condition_code !== 'Intact' && group.group_condition_code !== 'Damaged')
+        throw new ApiError(400, 'invalid_receipt_preparation_group')
+      const optionalText = [group.declared_lot_number, group.intended_location_label, group.quality_description]
+      if (optionalText.some(value => value !== null &&
+        (!value.trim() || value !== value.trim())))
+        throw new ApiError(400, 'invalid_receipt_preparation_group')
+      const componentIds = new Set<string>()
+      const components = group.components.map(component => {
+        if (!validBigintId(component.component_product_id) || componentIds.has(component.component_product_id) ||
+            component.declared_lot_number_override !== null &&
+              (!component.declared_lot_number_override.trim() ||
+               component.declared_lot_number_override !== component.declared_lot_number_override.trim()) ||
+            component.declared_expiration_date_override !== null &&
+              !/^\d{4}-\d{2}-\d{2}$/u.test(component.declared_expiration_date_override))
+          throw new ApiError(400, 'invalid_receipt_preparation_component')
+        componentIds.add(component.component_product_id)
+        return {
+          component_product_id: new LosslessNumber(component.component_product_id),
+          declared_lot_number_override: component.declared_lot_number_override,
+          declared_expiration_date_override: component.declared_expiration_date_override,
+        }
+      })
+      groupInfo.set(group.group_key, {
+        lineId: line.purchase_order_line_id,
+        active: group.is_active,
+        componentIds,
+      })
+      return {
+        group_key: group.group_key,
+        is_active: group.is_active,
+        conforming_quantity: number(group.conforming_quantity, 4, 15),
+        quarantined_quantity: number(group.quarantined_quantity, 4, 15),
+        rejected_quantity: number(group.rejected_quantity, 4, 15),
+        group_condition_code: group.group_condition_code,
+        declared_lot_number: group.declared_lot_number,
+        declared_expiration_date: group.declared_expiration_date,
+        intended_location_label: group.intended_location_label,
+        quality_description: group.quality_description,
+        components,
+      }
+    })
+    return {
+      purchase_order_line_id: new LosslessNumber(line.purchase_order_line_id),
+      groups,
+    }
+  })
+  const ticketIds = new Set<string>()
+  const tickets = fields.tickets.map(ticket => {
+    const group = groupInfo.get(ticket.group_key)
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(ticket.issue_idempotency_key) ||
+        ticketIds.has(ticket.issue_idempotency_key) || !group || !group.active ||
+        ticket.component_product_id !== null && !group.componentIds.has(ticket.component_product_id) ||
+        ticket.component_product_id !== null && !validBigintId(ticket.component_product_id) ||
+        !ticket.description.trim() || ticket.description !== ticket.description.trim() || ticket.description.length > 1000)
+      throw new ApiError(400, 'invalid_receipt_preparation_ticket')
+    ticketIds.add(ticket.issue_idempotency_key)
+    return {
+      issue_idempotency_key: ticket.issue_idempotency_key,
+      group_key: ticket.group_key,
+      component_product_id: ticket.component_product_id === null
+        ? null
+        : new LosslessNumber(ticket.component_product_id),
+      description: ticket.description,
+    }
+  })
+  const body = {
+    package_temperature_c: temperature,
+    package_condition_code: fields.package_condition_code,
+    supplier_delivery_reference: fields.supplier_delivery_reference,
+    lines,
+    tickets,
+  }
+  const json = stringify(body)
+  if (!json) throw new ApiError(500, 'invalid_receipt_preparation')
+  return json
+}
+
+async function assertReceiptPreparationAdmin(userId: string): Promise<void> {
+  const current = await me()
+  if (current.password_change_required) throw new ApiError(403, 'password_change_required')
+  if (current.id !== userId || current.role !== 'Admin') throw new ApiError(403, 'account_changed')
+}
+
+export async function createReceiptPreparation(
+  purchaseOrderId: string, fields: ReceiptPreparationWriteFields, userId: string,
+): Promise<ReceiptPreparationVersion> {
+  const body = receiptPreparationWriteJson(fields)
+  return withAuthLock(async () => {
+    await assertReceiptPreparationAdmin(userId)
+    if (!validBigintId(purchaseOrderId)) throw new ApiError(400, 'invalid_purchase_order_id')
+    const token = await csrf()
+    return parseReceiptPreparationVersion(await request(`orders/${purchaseOrderId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
+      body,
+    }, 'receipt-preparations'))
+  })
+}
+
+export async function updateReceiptPreparation(
+  receiptPreparationId: string, fields: ReceiptPreparationWriteFields, etag: string, userId: string,
+): Promise<ReceiptPreparationVersion> {
+  const body = receiptPreparationWriteJson(fields)
+  return withAuthLock(async () => {
+    await assertReceiptPreparationAdmin(userId)
+    if (!validBigintId(receiptPreparationId)) throw new ApiError(400, 'invalid_receipt_preparation_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    const token = await csrf()
+    return parseReceiptPreparationVersion(await request(receiptPreparationId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token, 'If-Match': etag },
+      body,
+    }, 'receipt-preparations'))
+  })
+}
+
+export async function abandonReceiptPreparation(
+  receiptPreparationId: string, reason: string, etag: string, userId: string,
+): Promise<ReceiptPreparationVersion> {
+  return withAuthLock(async () => {
+    await assertReceiptPreparationAdmin(userId)
+    if (!validBigintId(receiptPreparationId)) throw new ApiError(400, 'invalid_receipt_preparation_id')
+    if (!/^"[A-Za-z0-9+/]{11}="$/.test(etag)) throw new ApiError(428, 'if_match_required')
+    if (!reason.trim() || reason !== reason.trim() || reason.length > 500)
+      throw new ApiError(400, 'invalid_receipt_preparation_abandon_reason')
+    const token = await csrf()
+    return parseReceiptPreparationVersion(await request(`${receiptPreparationId}/abandon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-TOKEN': token,
+        'If-Match': etag,
+      },
+      body: JSON.stringify({ reason }),
+    }, 'receipt-preparations'))
   })
 }

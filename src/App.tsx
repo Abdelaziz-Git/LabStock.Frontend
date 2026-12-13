@@ -12,6 +12,8 @@ import Users from './Users'
 import Warehouses from './Warehouses'
 import Suppliers from './Suppliers'
 import PurchaseRequests from './PurchaseRequests'
+import PurchaseOrders from './PurchaseOrders'
+import ReceiptPreparations from './ReceiptPreparations'
 
 type User = Awaited<ReturnType<typeof session>>
 
@@ -54,8 +56,12 @@ export default function App() {
   const pendingManufacturerChangesRef = useRef(false)
   const pendingSupplierChangesRef = useRef(false)
   const pendingPurchaseRequestChangesRef = useRef(false)
+  const pendingPurchaseOrderChangesRef = useRef(false)
+  const pendingReceiptPreparationChangesRef = useRef(false)
   const passwordDraftRef = useRef(false)
   const [catalogueReferenceVersion, setCatalogueReferenceVersion] = useState(0)
+  const [purchaseOrderSourceId, setPurchaseOrderSourceId] = useState<string | null>(null)
+  const [purchaseRequestTargetId, setPurchaseRequestTargetId] = useState<string | null>(null)
 
   const reportPendingScreenChanges = useCallback((pending: boolean) => {
     pendingScreenChangesRef.current = pending
@@ -76,9 +82,14 @@ export default function App() {
     pendingPurchaseRequestChangesRef.current = pending
     pendingScreenChangesRef.current = pending
   }, [])
+  const reportPurchaseOrderChanges = useCallback((pending: boolean) => {
+    pendingPurchaseOrderChangesRef.current = pending
+    pendingScreenChangesRef.current = pending
+  }, [])
   const hasPendingScreenChanges = () => pendingScreenChangesRef.current ||
     pendingProductChangesRef.current || pendingManufacturerChangesRef.current ||
     pendingSupplierChangesRef.current || pendingPurchaseRequestChangesRef.current ||
+    pendingPurchaseOrderChangesRef.current || pendingReceiptPreparationChangesRef.current ||
     (page === 'password' && Boolean(current || next || confirmation))
   const confirmLeavingScreen = () => !hasPendingScreenChanges() || window.confirm(
     'Quitter cet écran ? Tout contenu non enregistré ou résultat à vérifier présent ici sera perdu. Aucune mutation ne sera rejouée.',
@@ -94,6 +105,8 @@ export default function App() {
     } else {
       if (page === 'suppliers') pendingSupplierChangesRef.current = false
       if (page === 'purchase-requests') pendingPurchaseRequestChangesRef.current = false
+      if (page === 'purchase-orders') pendingPurchaseOrderChangesRef.current = false
+      if (page === 'receipt-preparations') pendingReceiptPreparationChangesRef.current = false
       pendingScreenChangesRef.current = false
     }
     pendingScreenChangesRef.current = false
@@ -132,7 +145,8 @@ export default function App() {
     const preventLeavingDuringRequest = (event: BeforeUnloadEvent) => {
       if (!busyRef.current && !pendingScreenChangesRef.current && !pendingProductChangesRef.current &&
           !pendingManufacturerChangesRef.current && !pendingSupplierChangesRef.current &&
-          !pendingPurchaseRequestChangesRef.current && !passwordDraftRef.current) return
+          !pendingPurchaseRequestChangesRef.current && !pendingPurchaseOrderChangesRef.current &&
+          !passwordDraftRef.current) return
       event.preventDefault()
       event.returnValue = ''
     }
@@ -207,6 +221,7 @@ export default function App() {
     pendingManufacturerChangesRef.current = false
     pendingSupplierChangesRef.current = false
     pendingPurchaseRequestChangesRef.current = false
+    pendingPurchaseOrderChangesRef.current = false
   }
 
   const begin = () => { generation.current++; busyRef.current = true; setBusy(true); setError(''); setNotice('') }
@@ -342,9 +357,9 @@ export default function App() {
           <Sidebar role={user.role} page={mandatory ? 'password' : page} passwordOnly={mandatory} busy={busy} onNavigate={navigate} onLogout={onLogout} />
           <main className="content">
             {!mandatory && page !== 'laboratory' && <nav className="breadcrumb" aria-label="Fil d’Ariane">
-              <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : page === 'purchase-requests' ? 'Achats' : 'Organisation'}</span>
+              <span>{page === 'products' || page === 'manufacturers' ? 'Catalogue' : page === 'purchase-requests' || page === 'purchase-orders' || page === 'receipt-preparations' ? 'Achats' : 'Organisation'}</span>
               <span aria-hidden="true">/</span>
-              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : page === 'suppliers' ? 'Fournisseurs' : page === 'purchase-requests' ? 'Demandes d’achat' : 'Entrepôts'}</span>
+              <span aria-current="page">{page === 'password' ? 'Mot de passe' : page === 'users' ? 'Utilisateurs' : page === 'products' ? 'Produits' : page === 'manufacturers' ? 'Fabricants' : page === 'storage-locations' ? 'Emplacements' : page === 'suppliers' ? 'Fournisseurs' : page === 'purchase-requests' ? 'Demandes d’achat' : page === 'purchase-orders' ? 'Commandes' : page === 'receipt-preparations' ? 'Préparations de réception' : 'Entrepôts'}</span>
             </nav>}
             {error && <p className="error" role="alert">{error}</p>}
             {notice && <p className="notice" role="status">{notice}</p>}
@@ -361,7 +376,31 @@ export default function App() {
                 <section hidden={page !== 'manufacturers'}>
                   <CatalogueManufacturers key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportManufacturerChanges} onManufacturerCreated={manufacturerCreated} />
                 </section>
-              </> : page === 'purchase-requests' ? <PurchaseRequests key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPurchaseRequestChanges} /> : null}
+              </> : page === 'purchase-requests' ? <PurchaseRequests key={user.id} user={user} onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy} onPendingChangesChange={reportPurchaseRequestChanges}
+                initialRequestId={purchaseRequestTargetId}
+                onInitialRequestHandled={() => setPurchaseRequestTargetId(null)}
+                onCreatePurchaseOrder={requestId => {
+                  if (!confirmLeavingScreen()) return
+                  pendingPurchaseRequestChangesRef.current = false
+                  pendingScreenChangesRef.current = false
+                  setPurchaseOrderSourceId(requestId)
+                  setPage('purchase-orders')
+                }} />
+                : page === 'purchase-orders' ? <PurchaseOrders key={user.id} user={user}
+                  initialRequestId={purchaseOrderSourceId}
+                  onInitialRequestHandled={() => setPurchaseOrderSourceId(null)}
+                  onOpenPurchaseRequest={requestId => {
+                    setPurchaseRequestTargetId(requestId)
+                    navigate('purchase-requests')
+                  }}
+                  onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy}
+                  onPendingChangesChange={reportPurchaseOrderChanges} />
+                : page === 'receipt-preparations' ? <ReceiptPreparations key={user.id} user={user}
+                  onAuthFailure={profileAuthFailure} onBusyChange={setProfileBusy}
+                  onPendingChangesChange={pending => {
+                    pendingReceiptPreparationChangesRef.current = pending
+                    pendingScreenChangesRef.current = pending
+                  }} /> : null}
           </main>
         </div>
       )}

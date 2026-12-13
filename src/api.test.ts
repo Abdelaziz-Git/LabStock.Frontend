@@ -2,11 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
   changePassword,
+  cancelPurchaseOrder,
   compareProductQuantities,
   createPurchaseRequest,
   createProduct,
   createSupplierProduct,
   getPurchaseRequest,
+  getPurchaseOrder,
+  getPurchaseOrderReadiness,
   getSupplierProduct,
   getProduct,
   listProducts,
@@ -17,6 +20,7 @@ import {
   normalizeProductQuantity,
   passwordValid,
   session,
+  submitPurchaseOrder,
   transitionPurchaseRequest,
   updateProduct,
   updatePurchaseRequest,
@@ -178,6 +182,170 @@ describe('client API', () => {
     expect(calls.find(call => call.init?.method === 'PUT')?.init?.headers).toMatchObject({
       'If-Match': '"AAAAAAAAAAA="',
       'X-CSRF-TOKEN': 'csrf-token',
+    })
+
+  })
+
+  it('parse les montants, facteurs et identifiants de commande sans perte de précision', async () => {
+    const raw = `{
+      "purchase_order_id":9007199254740993,"order_number":"PO-0000000000000000001",
+      "supplier_id":9007199254740995,"supplier_name":"Fournisseur",
+      "purchase_request_id":9007199254740997,"request_number":"DA-20261210-0000000001",
+      "status_code":"Draft","expected_delivery_date":null,"currency_code":"EUR",
+      "total_amount":"999999999999999999800000000.00000001",
+      "created_at_utc":"2026-12-10T00:00:00Z","ordered_at_utc":null,"notes":null,
+      "created_by_user_id":"11111111-1111-1111-1111-111111111111",
+      "updated_at_utc":null,"updated_by_user_id":null,
+      "status_history":[{"purchase_order_status_history_id":9007199254741013,
+        "from_status_code":"Draft","to_status_code":"Submitted",
+        "actor_user_id":"11111111-1111-1111-1111-111111111111",
+        "changed_at_utc":"2026-12-11T12:00:00Z","reason":null}],
+      "lines":[{
+        "purchase_order_line_id":9007199254740999,"purchase_request_line_id":9007199254741001,
+        "product_id":9007199254741003,"product_code":"PRECISION","product_name":"Précision",
+        "requested_quantity":999999999999999.9999,"requested_unit_of_measure_id":9007199254741005,
+        "requested_unit_code":"EA","requested_unit_name":"Unité","supplier_product_id":9007199254741007,
+        "supplier_product_code":"REF","ordered_quantity":999999999999999.9999,
+        "unit_of_measure_id":9007199254741009,"unit_code":"BOX","unit_name":"Boîte",
+        "has_purchase_unit_snapshot":true,"product_packaging_id_snapshot":9007199254741011,
+        "packaging_code":"PACK","packaging_name":"Boîte de test","has_packaging_snapshot":true,
+        "requested_base_units_per_unit":0.00000001,"base_units_per_purchase_unit":99999999999.99999999,
+        "unit_price":999999999999999.9999,"currency_code":"EUR","standard_lead_time_days":null,
+        "minimum_order_quantity":0.0001,"line_total":"999999999999999999800000000.00000001",
+        "has_composition_history":true,
+        "composition_snapshot":{"product_id":9007199254741003,"product_code":"KIT-1","product_name":"Coffret figé",
+          "version_number":7,"published_at_utc":"2026-12-01T10:00:00Z",
+          "components":[{"component_product_id":9007199254741015,"product_code":"R1","product_name":"Réactif 1",
+            "quantity_per_kit":4.00000001,"unit_of_measure_id":9007199254741017,"unit_code":"ML","unit_name":"Millilitre"}]},
+        "current_composition":{"product_id":9007199254741003,"product_code":"KIT-1","product_name":"Coffret actuel",
+          "version_number":8,"published_at_utc":"2026-12-12T10:00:00Z",
+          "components":[{"component_product_id":9007199254741015,"product_code":"R1","product_name":"Réactif modifié",
+            "quantity_per_kit":5.00000001,"unit_of_measure_id":9007199254741017,"unit_code":"ML","unit_name":"Millilitre"}]}
+      }]
+    }`
+    vi.stubGlobal('fetch', vi.fn(async () => rawJson(raw, '"AAAAAAAAAAA="')))
+
+    const detail = await getPurchaseOrder('9007199254740993')
+    expect(detail.order.purchase_order_id).toBe('9007199254740993')
+    expect(detail.order.line_count).toBe(1)
+    expect(detail.order.lines[0].purchase_request_line_id).toBe('9007199254741001')
+    expect(detail.order.lines[0].product_packaging_id_snapshot).toBe('9007199254741011')
+    expect(detail.order.lines[0].ordered_quantity).toBe('999999999999999.9999')
+    expect(detail.order.lines[0].unit_price).toBe('999999999999999.9999')
+    expect(detail.order.lines[0].requested_base_units_per_unit).toBe('0.00000001')
+    expect(detail.order.lines[0].base_units_per_purchase_unit).toBe('99999999999.99999999')
+    expect(detail.order.lines[0].has_packaging_snapshot).toBe(true)
+    expect(detail.order.lines[0].composition_snapshot?.version_number).toBe(7)
+    expect(detail.order.lines[0].composition_snapshot?.components[0].component_product_id).toBe('9007199254741015')
+    expect(detail.order.lines[0].composition_snapshot?.components[0].quantity_per_kit).toBe('4.00000001')
+    expect(detail.order.lines[0].current_composition?.version_number).toBe(8)
+    expect(detail.order.status_history[0].purchase_order_status_history_id).toBe('9007199254741013')
+    expect(detail.etag).toBe('"AAAAAAAAAAA="')
+  })
+
+  it('soumet et annule avec CSRF, ETag et motif sans perdre les bigint de l’historique', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    const order = `{
+      "purchase_order_id":9007199254740993,"order_number":"PO-1",
+      "supplier_id":9007199254740995,"supplier_name":"Fournisseur",
+      "purchase_request_id":null,"request_number":null,"status_code":"Cancelled",
+      "expected_delivery_date":"2027-01-15","currency_code":"EUR","total_amount":"10.25",
+      "created_at_utc":"2026-12-10T00:00:00Z","ordered_at_utc":"2026-12-11T12:00:00Z",
+      "notes":null,"created_by_user_id":"11111111-1111-1111-1111-111111111111",
+      "updated_at_utc":"2026-12-11T12:00:00Z","updated_by_user_id":"11111111-1111-1111-1111-111111111111",
+      "status_history":[{"purchase_order_status_history_id":9007199254741013,
+        "from_status_code":"Submitted","to_status_code":"Cancelled",
+        "actor_user_id":"11111111-1111-1111-1111-111111111111",
+        "changed_at_utc":"2026-12-11T12:00:00Z","reason":"Motif DEMO"}],
+      "lines":[]
+    }`
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      if (url.endsWith('/api/Auth/me')) return json({ ...user, role: 'Admin' })
+      if (url.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      if (url.includes('/api/purchase-orders/9007199254740993/')) return rawJson(order, '"BBBBBBBBBBB="')
+      return empty(500)
+    }))
+
+    await submitPurchaseOrder('9007199254740993', '"AAAAAAAAAAA="', '1')
+    const cancelled = await cancelPurchaseOrder(
+      '9007199254740993', 'Motif DEMO', '"BBBBBBBBBBB="', '1',
+    )
+    expect(cancelled.order.status_history[0].purchase_order_status_history_id).toBe('9007199254741013')
+    const writes = calls.filter(call => call.init?.method === 'POST')
+    expect(writes.map(call => call.url)).toEqual([
+      expect.stringContaining('/api/purchase-orders/9007199254740993/submit'),
+      expect.stringContaining('/api/purchase-orders/9007199254740993/cancel'),
+    ])
+    expect(writes[0].init?.body).toBeUndefined()
+    expect(writes[0].init?.headers).toMatchObject({
+      'If-Match': '"AAAAAAAAAAA="',
+      'X-CSRF-TOKEN': 'csrf-token',
+    })
+    expect(JSON.parse(String(writes[1].init?.body))).toEqual({ reason: 'Motif DEMO' })
+    expect(writes[1].init?.headers).toMatchObject({
+      'If-Match': '"BBBBBBBBBBB="',
+      'X-CSRF-TOKEN': 'csrf-token',
+    })
+  })
+
+  it('conserve les blocages stables d’un refus de soumission', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/api/Auth/me')) return json({ ...user, role: 'Admin' })
+      if (url.endsWith('/api/Auth/csrf')) return json({ token: 'csrf-token' })
+      return json({
+        code: 'purchase_order_not_ready',
+        blocking_issues: [
+          { code: 'below_supplier_minimum', message: 'Quantité sous le minimum' },
+          { code: 'expected_delivery_date_missing', message: 'Date obligatoire' },
+        ],
+      }, 409)
+    }))
+    await expect(submitPurchaseOrder('1', '"AAAAAAAAAAA="', '1')).rejects.toMatchObject({
+      status: 409,
+      code: 'purchase_order_not_ready',
+      blockingIssues: [
+        { code: 'below_supplier_minimum', message: 'Quantité sous le minimum' },
+        { code: 'expected_delivery_date_missing', message: 'Date obligatoire' },
+      ],
+    })
+  })
+
+  it('lit le contrôle de préparation en conservant exactement minimum et quantité', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => rawJson(`{
+      "is_ready":false,"minimum_source":"current_supplier_offer",
+      "validity_check_date":null,"validity_check_basis":"not_checked_missing_expected_delivery_date",
+      "blocking_issues":[],"warnings":[{"code":"expected_delivery_date_missing","message":"Date non précisée"}],
+      "lines":[{
+        "purchase_order_line_id":1,"product_name":"Produit DEMO",
+        "supplier_product_code":"DEMO-REF","ordered_quantity":0.2000,
+        "purchase_unit_code":"KIT","purchase_unit_name":"Trousse",
+        "current_minimum_order_quantity":5.0000,"minimum_unit_code":"KIT",
+        "minimum_source":"current_supplier_offer","snapshot_unit_price":800.0000,
+        "snapshot_currency_code":"MAD","current_offer_unit_price":800.0000,
+        "current_offer_currency_code":"MAD","current_offer_unit_code":"KIT",
+        "current_packaging_code":"DEMO-PACK",
+        "blocking_issues":[{"code":"below_supplier_minimum","message":"0.2000 inférieur à 5.0000 KIT"}]
+      }]
+    }`))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const readiness = await getPurchaseOrderReadiness('1')
+
+    expect(fetchMock.mock.calls[0][0]).toContain('/api/purchase-orders/1/readiness')
+    expect(fetchMock.mock.calls[0][1].credentials).toBe('include')
+    expect(readiness.is_ready).toBe(false)
+    expect(readiness.lines[0].ordered_quantity).toBe('0.2000')
+    expect(readiness.lines[0].current_minimum_order_quantity).toBe('5.0000')
+    expect(readiness.lines[0].blocking_issues[0].code).toBe('below_supplier_minimum')
+    expect(readiness.lines[0].snapshot_unit_price).toBe('800.0000')
+  })
+
+  it('propage les refus de rôle du contrôle de préparation', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ code: 'forbidden' }, 403)))
+    await expect(getPurchaseOrderReadiness('1')).rejects.toMatchObject({
+      status: 403,
+      code: 'forbidden',
     })
   })
 

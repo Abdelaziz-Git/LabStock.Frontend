@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'products' | 'manufacturers' | 'purchase-requests'
+export type Page = 'password' | 'laboratory' | 'users' | 'warehouses' | 'storage-locations' | 'suppliers' | 'products' | 'manufacturers' | 'purchase-requests' | 'purchase-orders' | 'receipt-preparations'
 
 type Props = {
   role: string
@@ -49,11 +49,11 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
     page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers',
   )
   const [catalogueOpen, setCatalogueOpen] = useState(page === 'products' || page === 'manufacturers')
-  const [purchasesOpen, setPurchasesOpen] = useState(page === 'purchase-requests')
+  const [purchasesOpen, setPurchasesOpen] = useState(page === 'purchase-requests' || page === 'purchase-orders' || page === 'receipt-preparations')
   const mobileToggle = useRef<HTMLButtonElement>(null)
   const organizationActive = page === 'laboratory' || page === 'users' || page === 'warehouses' || page === 'storage-locations' || page === 'suppliers'
   const catalogueActive = page === 'products' || page === 'manufacturers'
-  const purchasesActive = page === 'purchase-requests'
+  const purchasesActive = page === 'purchase-requests' || page === 'purchase-orders' || page === 'receipt-preparations'
   const visibleItems = organizationItems.filter(item => item.page !== 'users' || role === 'Admin')
 
   useEffect(() => {
@@ -195,7 +195,7 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
         <div id="purchases-submenu" className="organization-submenu" role="group" aria-label="Rubriques Achats" hidden={!purchasesOpen}>
           <button
             type="button"
-            className={`sidebar-link organization-child${purchasesActive ? ' is-active' : ''}`}
+            className={`sidebar-link organization-child${page === 'purchase-requests' ? ' is-active' : ''}`}
             aria-label="Demandes d’achat"
             aria-current={purchasesActive ? 'page' : undefined}
             disabled={busy}
@@ -208,6 +208,38 @@ export default function Sidebar({ role, page, busy, passwordOnly, onNavigate, on
           >
             <Icon name="purchases" />
             <span className="sidebar-link-label">Demandes d’achat</span>
+          </button>
+          <button
+            type="button"
+            className={`sidebar-link organization-child${page === 'purchase-orders' ? ' is-active' : ''}`}
+            aria-label="Commandes"
+            aria-current={page === 'purchase-orders' ? 'page' : undefined}
+            disabled={busy}
+            title={collapsed ? 'Commandes' : undefined}
+            onClick={() => {
+              setPurchasesOpen(true)
+              setMobileOpen(false)
+              onNavigate('purchase-orders')
+            }}
+          >
+            <Icon name="purchases" />
+            <span className="sidebar-link-label">Commandes</span>
+          </button>
+          <button
+            type="button"
+            className={`sidebar-link organization-child${page === 'receipt-preparations' ? ' is-active' : ''}`}
+            aria-label="Préparations de réception"
+            aria-current={page === 'receipt-preparations' ? 'page' : undefined}
+            disabled={busy}
+            title={collapsed ? 'Préparations de réception' : undefined}
+            onClick={() => {
+              setPurchasesOpen(true)
+              setMobileOpen(false)
+              onNavigate('receipt-preparations')
+            }}
+          >
+            <Icon name="purchases" />
+            <span className="sidebar-link-label">Préparations de réception</span>
           </button>
         </div>
       </>}

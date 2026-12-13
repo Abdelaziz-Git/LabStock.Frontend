@@ -18,6 +18,7 @@ import type {
   User,
 } from './api'
 import ActionDialog from './ActionDialog'
+import ProductCompositionSection from './ProductCompositionSection'
 import ProductUnitsSection from './ProductUnitsSection'
 
 type Props = {
@@ -167,6 +168,7 @@ export default function CatalogueProducts({
   const [busy, setBusy] = useState(false)
   const [detailLoading, setDetailLoading] = useState(false)
   const [unitManagementPending, setUnitManagementPending] = useState(false)
+  const [compositionPending, setCompositionPending] = useState(false)
   const sequence = useRef(0)
   const detailSequence = useRef(0)
   const returnFocus = useRef<HTMLElement | null>(null)
@@ -223,8 +225,8 @@ export default function CatalogueProducts({
   }, [page, filters, reload, onAuthFailure])
 
   useEffect(() => {
-    onPendingChangesChange(Boolean(fields && dirty) || unitManagementPending)
-  }, [fields, dirty, unitManagementPending, onPendingChangesChange])
+    onPendingChangesChange(Boolean(fields && dirty) || unitManagementPending || compositionPending)
+  }, [fields, dirty, unitManagementPending, compositionPending, onPendingChangesChange])
 
   const changeFilter = (key: keyof Omit<ProductFilters, 'search'>, value: string) => {
     setFilters(current => ({ ...current, [key]: value }))
@@ -273,7 +275,8 @@ export default function CatalogueProducts({
 
   const openEdit = () => {
     if (!detail) return
-    if (unitManagementPending && !window.confirm('Abandonner le brouillon non enregistré des unités et conditionnements ?')) return
+    if ((unitManagementPending || compositionPending) &&
+      !window.confirm('Abandonner un brouillon non enregistré du catalogue ?')) return
     detailSequence.current++
     setDetailLoading(false)
     setEditorId(detail.product.product_id)
@@ -428,7 +431,8 @@ export default function CatalogueProducts({
   }
 
   const showList = () => {
-    if ((dirty || unitManagementPending) && !window.confirm('Abandonner le brouillon non enregistré et revenir à la liste ?')) return
+    if ((dirty || unitManagementPending || compositionPending) &&
+      !window.confirm('Abandonner le brouillon non enregistré et revenir à la liste ?')) return
     detailSequence.current++
     setDetail(null)
     setEditorId(null)
@@ -725,6 +729,13 @@ export default function CatalogueProducts({
         isAdmin={isAdmin}
         onAuthFailure={onAuthFailure}
         onPendingChangesChange={setUnitManagementPending}
+      />
+      <ProductCompositionSection
+        product={detail.product}
+        user={user}
+        isAdmin={isAdmin}
+        onAuthFailure={onAuthFailure}
+        onPendingChangesChange={setCompositionPending}
       />
     </div> : null}
         </div>
