@@ -586,7 +586,7 @@ export default function App() {
                         page === "purchase-orders" ||
                         page === "receipt-preparations"
                       ? "Achats"
-                      : page === "stock"
+                      : page === "stock-balances"
                         ? "Stock"
                         : "Organisation"}
                 </span>
@@ -610,8 +610,8 @@ export default function App() {
                                   ? "Commandes"
                                   : page === "receipt-preparations"
                                     ? "Préparations de réception"
-                                    : page === "stock"
-                                      ? "Consultation"
+                                    : page === "stock-balances"
+                                      ? "Soldes"
                                       : "Entrepôts"}
                 </span>
               </nav>
@@ -746,7 +746,7 @@ export default function App() {
                   />
                 </section>
               </>
-            ) : page === "stock" ? (
+            ) : page === "stock-balances" ? (
               <StockBalances
                 key={user.id}
                 user={user}

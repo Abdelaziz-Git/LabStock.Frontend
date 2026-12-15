@@ -43,7 +43,7 @@ it('restaure la session et affiche l’erreur si la déconnexion échoue', async
   expect(screen.getByRole('heading', { name: 'Profil du laboratoire' })).toBeInTheDocument()
 })
 
-it('navigue un utilisateur vers la consultation Stock et affiche la liste vide', async () => {
+it('navigue un utilisateur vers Stock > Soldes et affiche la liste vide', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url.endsWith('/me')) return json({ ...user, role: 'User' })
     if (url.includes('/stock/balances')) return json({ items: [], page: 1, page_size: 20, total_count: 0 })
@@ -53,7 +53,8 @@ it('navigue un utilisateur vers la consultation Stock et affiche la liste vide',
   render(<App />)
   await screen.findByRole('heading', { name: 'Profil du laboratoire' })
   fireEvent.click(screen.getByRole('button', { name: 'Stock' }))
-  await screen.findByRole('heading', { name: 'Stock' })
+  fireEvent.click(screen.getByRole('button', { name: 'Soldes' }))
+  await screen.findByRole('heading', { name: 'Soldes' })
   expect(await screen.findByText('Aucune ligne de stock ne correspond à ces critères.')).toBeInTheDocument()
   await waitFor(() => expect(screen.getByRole('button', { name: 'Stock' })).toBeEnabled())
   expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/stock/balances'))).toHaveLength(1)

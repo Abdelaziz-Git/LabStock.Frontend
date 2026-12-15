@@ -164,7 +164,7 @@ export default function StockBalances({
 
   return (
     <section className="stock-page">
-      <h1>Stock</h1>
+      <h1>Soldes</h1>
       <p>
         Consultation en lecture seule. La quantité physique est ce qui se
         trouve dans l’emplacement ; la quantité disponible exclut les lots et

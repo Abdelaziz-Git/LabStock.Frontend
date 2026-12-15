@@ -56,6 +56,17 @@ it('place Fabricants dans Catalogue et le garde actif en mode réduit, clavier e
   expect(screen.getByRole('button', { name: 'Fabricants' })).toBeInTheDocument()
 })
 
+it('sélectionne uniquement la rubrique d’achat courante', () => {
+  const onNavigate = vi.fn()
+  render(<Sidebar role="User" page="purchase-requests" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Demandes d’achat' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByRole('button', { name: 'Commandes' })).not.toHaveAttribute('aria-current')
+  expect(screen.getByRole('button', { name: 'Préparations de réception' })).not.toHaveAttribute('aria-current')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Commandes' }))
+  expect(onNavigate).toHaveBeenCalledWith('purchase-orders')
+})
+
 it('place Fournisseurs dans Organisation et garde l’accès au clavier en sidebar réduite et mobile', async () => {
   const onNavigate = vi.fn()
   const keyboard = userEvent.setup()
@@ -73,14 +84,26 @@ it('place Fournisseurs dans Organisation et garde l’accès au clavier en sideb
   expect(screen.getByRole('button', { name: 'Fournisseurs' })).toBeInTheDocument()
 })
 
-it('rend Consultation du stock accessible aux utilisateurs et sélectionnable au clavier', async () => {
+it('organise Stock en sous-pages et rend Soldes sélectionnable au clavier', async () => {
   const onNavigate = vi.fn()
   const keyboard = userEvent.setup()
   render(<Sidebar role="User" page="laboratory" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
   const stock = screen.getByRole('button', { name: 'Stock' })
-  stock.focus()
+  expect(stock).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(stock)
+  expect(stock).toHaveAttribute('aria-expanded', 'true')
+  const balances = screen.getByRole('button', { name: 'Soldes' })
+  balances.focus()
   await keyboard.keyboard('{Enter}')
-  expect(onNavigate).toHaveBeenCalledWith('stock')
+  expect(onNavigate).toHaveBeenCalledWith('stock-balances')
+})
+
+it('garde le groupe Stock ouvert et Soldes actif sur sa page', () => {
+  const onNavigate = vi.fn()
+  render(<Sidebar role="User" page="stock-balances" busy={false} passwordOnly={false} onNavigate={onNavigate} onLogout={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Stock' })).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('button', { name: 'Stock' })).toHaveAttribute('aria-current', 'location')
+  expect(screen.getByRole('button', { name: 'Soldes' })).toHaveAttribute('aria-current', 'page')
 })
 
 it('ne présente pas une mutation comme une déconnexion en cours', () => {

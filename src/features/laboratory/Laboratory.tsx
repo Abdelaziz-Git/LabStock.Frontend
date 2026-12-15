@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { Button } from "../../components/ui/Button";
 import { ApiError, getLaboratory, updateLaboratory } from "../../services/api";
 import type { LaboratoryFields, LaboratoryVersion, User } from "../../services/api";
 
@@ -401,15 +402,16 @@ export default function Laboratory({
         </p>
       )}
       {!loading && !version && (
-        <button
-          className="quiet"
+        <Button
+          type="button"
+          variant="secondary"
           onClick={() => {
             setLoading(true);
             setReload((value) => value + 1);
           }}
         >
           Réessayer
-        </button>
+        </Button>
       )}
       {version && (
         <>
@@ -424,7 +426,8 @@ export default function Laboratory({
               <Details
                 version={version}
                 action={user.role === "Admin" && (
-                  <button
+                  <Button
+                    type="button"
                     className="profile-edit"
                     disabled={busy || needsVerification}
                     onClick={() => {
@@ -434,7 +437,7 @@ export default function Laboratory({
                     }}
                   >
                     Modifier le profil
-                  </button>
+                  </Button>
                 )}
               />
             </div>
@@ -479,20 +482,20 @@ export default function Laboratory({
                 SQL Server de l’installation.
               </p>
               <div className="actions">
-                <button
+                <Button
                   type="submit"
                   disabled={busy || !version.etag || needsVerification}
                 >
                   {busy ? "En cours…" : "Enregistrer"}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="quiet"
+                  variant="secondary"
                   disabled={busy}
                   onClick={cancelEditing}
                 >
                   Annuler
-                </button>
+                </Button>
               </div>
             </form>
           )}
@@ -503,28 +506,35 @@ export default function Laboratory({
                   ? "Votre brouillon reste intact pendant la lecture de vérification."
                   : "La version affichée peut être périmée."}
               </p>
-              <button className="quiet" disabled={busy} onClick={checkLatest}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={checkLatest}
+              >
                 Lire la dernière version
-              </button>
+              </Button>
               {latest && editing && user.role === "Admin" && (
                 <>
                   <h2>Dernière version du serveur</h2>
                   <Details version={latest} />
-                  <button
-                    className="quiet"
+                  <Button
+                    type="button"
+                    variant="secondary"
                     disabled={busy}
                     onClick={() => setConfirmReplace(true)}
                   >
                     Utiliser cette version
-                  </button>
+                  </Button>
                   {confirmReplace && (
                     <div>
                       <p>
                         Cette action abandonnera votre brouillon. Confirmer ?
                       </p>
                       <div className="actions">
-                        <button
+                        <Button
                           type="button"
+                          variant="danger"
                           onClick={() => {
                             setVersion(latest);
                             setDraft(toDraft(latest));
@@ -536,14 +546,14 @@ export default function Laboratory({
                           }}
                         >
                           Abandonner le brouillon
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          className="quiet"
+                          variant="secondary"
                           onClick={() => setConfirmReplace(false)}
                         >
                           Conserver mon brouillon
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
