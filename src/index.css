@@ -309,6 +309,46 @@ input[aria-invalid="true"] {
   flex: 1;
   min-width: 220px;
 }
+.stock-table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #d5e0e2;
+  border-radius: 8px;
+}
+.stock-table-wrapper:focus-visible {
+  outline: 3px solid #377f91;
+  outline-offset: 2px;
+}
+.stock-table {
+  width: 100%;
+  min-width: 850px;
+  border-collapse: collapse;
+}
+.stock-table th,
+.stock-table td {
+  padding: 0.7rem 0.8rem;
+  border-bottom: 1px solid #e1e9eb;
+  text-align: left;
+  vertical-align: top;
+}
+.stock-table th {
+  background: #f2f6f7;
+  white-space: nowrap;
+}
+.stock-table .numeric {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stock-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.stock-checkbox input {
+  width: auto;
+  min-height: auto;
+}
 .users-list {
   display: grid;
   gap: 1rem;
